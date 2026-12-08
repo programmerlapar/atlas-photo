@@ -15,6 +15,7 @@ export interface PersonGroup {
   name: string;
   photoPaths: string[];
   faceCount: number;
+  coverPhotoPath?: string;
 }
 
 export type FaceScanMode = 'new' | 'retry-failed' | 'all';

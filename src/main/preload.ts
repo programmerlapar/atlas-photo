@@ -57,6 +57,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('rename-person', personId, name) as Promise<
       PersonGroup[]
     >,
+  mergePeople: (sourcePersonId: string, targetPersonId: string) =>
+    ipcRenderer.invoke(
+      'merge-people',
+      sourcePersonId,
+      targetPersonId
+    ) as Promise<PersonGroup[]>,
+  setPersonCover: (personId: string, photoPath: string) =>
+    ipcRenderer.invoke('set-person-cover', personId, photoPath) as Promise<
+      PersonGroup[]
+    >,
   forgetPerson: (personId: string) =>
     ipcRenderer.invoke('forget-person', personId) as Promise<PersonGroup[]>,
   getPhotoThumbnailData: (photoPath: string) =>

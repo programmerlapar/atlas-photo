@@ -31,7 +31,7 @@ const DetailView = () => {
   const navigate = useMotionNavigate();
   const location = useLocation();
   const { photoId } = useParams<{ photoId: string }>();
-  const { photos, currentDirectory } = usePhotos();
+  const { photos: storedPhotos, currentDirectory } = usePhotos();
   const [selectedPhoto, setSelectedPhoto] = useState<Photo | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showMetadata, setShowMetadata] = useState(false);
@@ -65,6 +65,13 @@ const DetailView = () => {
   const generatingRef = useRef(false);
   const [fullImagePath, setFullImagePath] = useState<string | null>(null);
   const [isFullImageReady, setIsFullImageReady] = useState(false);
+
+  const routePhotoIds = location.state?.photoIds;
+  const photos = useMemo(() => {
+    if (!Array.isArray(routePhotoIds)) return storedPhotos;
+    const allowedPhotoIds = new Set(routePhotoIds);
+    return storedPhotos.filter((photo) => allowedPhotoIds.has(photo.id));
+  }, [routePhotoIds, storedPhotos]);
 
   const routePhoto = useMemo(() => {
     if (!photoId) return null;
@@ -109,10 +116,32 @@ const DetailView = () => {
           setThumbnailPath(routePhoto.thumbnailPath);
         }
       } else {
-        navigate('/gallery');
+        const returnTo = location.state?.returnTo;
+        navigate(
+          returnTo &&
+            typeof returnTo === 'object' &&
+            typeof returnTo.pathname === 'string'
+            ? returnTo.pathname
+            : '/gallery',
+          {
+            replace: true,
+            state:
+              returnTo && typeof returnTo === 'object'
+                ? { restoreScrollTop: returnTo.scrollTop ?? 0 }
+                : undefined,
+          }
+        );
       }
     }
-  }, [photoId, photos, routePhoto, routePhotoIndex, thumbnailPath, navigate]);
+  }, [
+    photoId,
+    photos,
+    routePhoto,
+    routePhotoIndex,
+    thumbnailPath,
+    navigate,
+    location.state,
+  ]);
 
   // Lazy thumbnail generation for HEIC files in detail view
   useEffect(() => {
@@ -197,7 +226,10 @@ const DetailView = () => {
     setFullImagePath(null);
     setIsFullImageReady(false);
     setIsGeneratingThumbnail(false);
-    navigate(`/detail/${encodePhotoId(photos[newIndex].id)}`, { instant: true });
+    navigate(`/detail/${encodePhotoId(photos[newIndex].id)}`, {
+      state: location.state,
+      instant: true,
+    });
     setZoom(1);
     setPosition({ x: 0, y: 0 });
     setImageError(false);

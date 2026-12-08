@@ -8,6 +8,7 @@ import DetailView from './views/DetailView';
 import MapViewPage from './views/MapView';
 import SettingsView from './views/SettingsView';
 import PeopleView from './views/PeopleView';
+import PersonPhotosView from './views/PersonPhotosView';
 import { AppChrome } from './components/layout';
 
 /**
@@ -56,9 +57,11 @@ const App = () => {
     ['/albums', '/gallery', '/settings', '/people'].includes(
       location.pathname
     ) ||
+    location.pathname.startsWith('/people/') ||
     (location.pathname === '/' && hasAlbums);
   const integratedToolbar =
     ['/albums', '/gallery', '/map', '/people'].includes(location.pathname) ||
+    location.pathname.startsWith('/people/') ||
     location.pathname.startsWith('/detail/') ||
     (location.pathname === '/' && hasAlbums);
 
@@ -82,6 +85,7 @@ const App = () => {
           <Route path="/map" element={<MapViewPage />} />
           <Route path="/settings" element={<SettingsView />} />
           <Route path="/people" element={<PeopleView />} />
+          <Route path="/people/:personId" element={<PersonPhotosView />} />
         </Routes>
       </main>
     </div>

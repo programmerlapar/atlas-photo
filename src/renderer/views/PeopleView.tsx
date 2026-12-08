@@ -48,9 +48,15 @@ const PeopleView = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
   const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
+  const [mergePrompt, setMergePrompt] = useState<{
+    source: PersonGroup;
+    target: PersonGroup;
+  } | null>(null);
+  const [merging, setMerging] = useState(false);
   const cancelled = useRef(false);
   const autoScanStarted = useRef(false);
   const savingNameRef = useRef<string | null>(null);
+  const mergeDialogRef = useRef<HTMLDialogElement>(null);
 
   const loadPeople = async () => {
     setError(null);
@@ -81,6 +87,18 @@ const PeopleView = () => {
       cancelled.current = true;
     };
   }, []);
+
+  useEffect(() => {
+    const dialog = mergeDialogRef.current;
+    if (!dialog) return;
+    if (mergePrompt && !dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    } else if (!mergePrompt && dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+    }
+  }, [mergePrompt]);
 
   const scanLibrary = useCallback(
     async (mode: FaceScanMode = 'new') => {
@@ -264,6 +282,19 @@ const PeopleView = () => {
 
   const saveName = async (group: PersonGroup) => {
     if (savingNameRef.current === group.id) return;
+    const proposedName = (names[group.id] ?? '').trim().slice(0, 60);
+    const duplicate = proposedName
+      ? groups.find(
+          (item) =>
+            item.id !== group.id &&
+            item.name.trim().toLocaleLowerCase() ===
+              proposedName.toLocaleLowerCase()
+        )
+      : undefined;
+    if (duplicate) {
+      setMergePrompt({ source: group, target: duplicate });
+      return;
+    }
     savingNameRef.current = group.id;
     setSavingNameId(group.id);
     try {
@@ -290,6 +321,39 @@ const PeopleView = () => {
     } finally {
       savingNameRef.current = null;
       setSavingNameId(null);
+    }
+  };
+
+  const confirmMerge = async () => {
+    if (!mergePrompt || merging) return;
+    setMerging(true);
+    setActionErrors((previous) => {
+      const next = { ...previous };
+      delete next[mergePrompt.source.id];
+      return next;
+    });
+    try {
+      const updatedGroups = await window.electronAPI.mergePeople(
+        mergePrompt.source.id,
+        mergePrompt.target.id
+      );
+      setGroups(updatedGroups);
+      setNames(
+        Object.fromEntries(updatedGroups.map((item) => [item.id, item.name]))
+      );
+      setEditingPersonId(null);
+      setNotice(
+        `Merged ${mergePrompt.source.photoPaths.length} ${mergePrompt.source.photoPaths.length === 1 ? 'photo' : 'photos'} into ${mergePrompt.target.name}.`
+      );
+      setMergePrompt(null);
+    } catch {
+      setActionErrors((previous) => ({
+        ...previous,
+        [mergePrompt.source.id]:
+          `Could not merge these people. Your groups and photos are unchanged; try again.`,
+      }));
+    } finally {
+      setMerging(false);
     }
   };
 
@@ -799,38 +863,52 @@ const PeopleView = () => {
                 data-view={viewMode}
               >
                 {visibleGroups.map((group) => {
-                  const cover = group.photoPaths[0];
+                  const cover = group.coverPhotoPath ?? group.photoPaths[0];
                   const name = group.name.trim() || 'Unnamed person';
                   const photoCount = group.photoPaths.length;
                   const avatar = (
                     <div
-                      className={`relative shrink-0 overflow-hidden rounded-full border border-[var(--photos-divider)] bg-[var(--photos-control-bg)] ${
+                      className={`relative shrink-0 ${
                         viewMode === 'grid'
-                          ? 'mx-auto mb-5 aspect-square w-32 sm:w-36 xl:w-44 2xl:w-48'
+                          ? 'mx-auto mb-5 h-32 w-32 sm:h-36 sm:w-36 xl:h-44 xl:w-44 2xl:h-48 2xl:w-48'
                           : 'h-16 w-16'
                       }`}
                     >
-                      {cover && !failedCovers[group.id] ? (
-                        <img
-                          src={`atlas-photo://${encodeFilePath(cover)}`}
-                          alt={`${name} photo`}
-                          className="h-full w-full object-cover"
-                          loading="lazy"
-                          onError={() =>
-                            setFailedCovers((previous) => ({
-                              ...previous,
-                              [group.id]: true,
-                            }))
-                          }
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-[var(--text-tertiary)]">
-                          <UsersRound className="h-8 w-8" aria-hidden="true" />
+                      <button
+                        type="button"
+                        aria-label={`View ${name}'s ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`}
+                        onClick={() =>
+                          navigate(`/people/${encodeURIComponent(group.id)}`)
+                        }
+                        className="absolute inset-0 overflow-hidden rounded-full border border-[var(--photos-divider)] bg-[var(--photos-control-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        {cover && !failedCovers[group.id] ? (
+                          <img
+                            src={`atlas-photo://${encodeFilePath(cover)}`}
+                            alt=""
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                            onError={() =>
+                              setFailedCovers((previous) => ({
+                                ...previous,
+                                [group.id]: true,
+                              }))
+                            }
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-[var(--text-tertiary)]">
+                            <UsersRound
+                              className="h-8 w-8"
+                              aria-hidden="true"
+                            />
+                          </div>
+                        )}
+                      </button>
+                      {viewMode === 'grid' && editingPersonId !== group.id && (
+                        <div className="absolute -bottom-2 left-1/2 z-10 -translate-x-1/2">
+                          {renderPersonActions(group, true)}
                         </div>
                       )}
-                      {viewMode === 'grid' &&
-                        editingPersonId !== group.id &&
-                        renderPersonActions(group, true)}
                     </div>
                   );
 
@@ -905,6 +983,68 @@ const PeopleView = () => {
           </section>
         )}
       </main>
+      <dialog
+        ref={mergeDialogRef}
+        role="alertdialog"
+        aria-labelledby="merge-person-title"
+        aria-describedby="merge-person-description"
+        className="people-merge-dialog w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-6 shadow-l3"
+        onCancel={(event) => {
+          event.preventDefault();
+          if (!merging) setMergePrompt(null);
+        }}
+      >
+        {mergePrompt && (
+          <>
+            <h2
+              id="merge-person-title"
+              className="text-lg font-semibold text-[var(--text-primary)]"
+            >
+              This person already exists
+            </h2>
+            <p
+              id="merge-person-description"
+              className="mt-2 text-sm leading-6 text-[var(--text-secondary)]"
+            >
+              <strong className="text-[var(--text-primary)]">
+                {mergePrompt.target.name}
+              </strong>{' '}
+              already has this name and {mergePrompt.target.photoPaths.length}{' '}
+              {mergePrompt.target.photoPaths.length === 1 ? 'photo' : 'photos'}.
+              Merge {mergePrompt.source.photoPaths.length}{' '}
+              {mergePrompt.source.photoPaths.length === 1 ? 'photo' : 'photos'}{' '}
+              from this group into that person? The groups will become one; your
+              original photo files won’t be changed.
+            </p>
+            {actionErrors[mergePrompt.source.id] && (
+              <p
+                role="alert"
+                className="mt-3 text-sm text-[var(--color-warning)]"
+              >
+                {actionErrors[mergePrompt.source.id]}
+              </p>
+            )}
+            <div className="mt-6 flex justify-end gap-3">
+              <Button
+                autoFocus
+                variant="secondary"
+                size="sm"
+                disabled={merging}
+                onClick={() => setMergePrompt(null)}
+              >
+                Keep separate
+              </Button>
+              <Button
+                size="sm"
+                disabled={merging}
+                onClick={() => void confirmMerge()}
+              >
+                {merging ? 'Merging…' : 'Merge people'}
+              </Button>
+            </div>
+          </>
+        )}
+      </dialog>
     </div>
   );
 };

@@ -30,6 +30,14 @@ export interface ElectronAPI {
   ) => Promise<PersonGroup[] | null>;
   recordFaceScanFailure: (photoPath: string, photoId: string) => Promise<void>;
   renamePerson: (personId: string, name: string) => Promise<PersonGroup[]>;
+  mergePeople: (
+    sourcePersonId: string,
+    targetPersonId: string
+  ) => Promise<PersonGroup[]>;
+  setPersonCover: (
+    personId: string,
+    photoPath: string
+  ) => Promise<PersonGroup[]>;
   forgetPerson: (personId: string) => Promise<PersonGroup[]>;
   getPhotoThumbnailData: (photoPath: string) => Promise<Uint8Array | null>;
   getPhotoMetadata: (path: string) => Promise<unknown>;

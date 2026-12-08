@@ -136,8 +136,13 @@ const AppSidebar = () => {
         </button>
         <button
           onClick={() => navigate('/people')}
-          className={`desktop-sidebar-item ${location.pathname === '/people' ? 'desktop-sidebar-item-active' : ''}`}
-          aria-current={location.pathname === '/people' ? 'page' : undefined}
+          className={`desktop-sidebar-item ${location.pathname === '/people' || location.pathname.startsWith('/people/') ? 'desktop-sidebar-item-active' : ''}`}
+          aria-current={
+            location.pathname === '/people' ||
+            location.pathname.startsWith('/people/')
+              ? 'page'
+              : undefined
+          }
         >
           <UsersRound className="h-4 w-4" />
           <span>People</span>
