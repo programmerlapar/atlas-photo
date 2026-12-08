@@ -408,13 +408,37 @@ export const setupIpcHandlers = () => {
 
   ipcMain.handle(
     'record-face-scan-failure',
-    (_event, photoPath: unknown, photoId: unknown) =>
+    (_event, photoPath: unknown, photoId: unknown, failure: unknown) =>
       withFaceDataLock(async () => {
         if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
           throw new Error('Face grouping is disabled');
         }
         const photo = await assertApprovedFaceScanPhoto(photoPath, photoId);
-        await peopleIndex.recordPhotoScanFailure(photo.path, photo.id);
+        if (
+          failure !== undefined &&
+          (typeof failure !== 'object' ||
+            failure === null ||
+            !('stage' in failure) ||
+            typeof failure.stage !== 'string' ||
+            !['preview', 'analysis', 'save'].includes(failure.stage) ||
+            ('detail' in failure &&
+              (typeof failure.detail !== 'string' ||
+                failure.detail.length > 500)))
+        ) {
+          throw new Error('Invalid scan failure details');
+        }
+        const info = failure as
+          import('../../shared/types/people').FaceScanFailure | undefined;
+        await peopleIndex.recordPhotoScanFailure(
+          photo.path,
+          photo.id,
+          info
+            ? {
+                stage: info.stage,
+                ...(info.detail ? { detail: info.detail } : {}),
+              }
+            : undefined
+        );
       })
   );
 

@@ -12,7 +12,12 @@ import {
   X,
 } from 'lucide-react';
 import { useMotionNavigate } from '../hooks/useMotionNavigate';
-import type { FaceScanMode, PersonGroup } from '../../shared/types/people';
+import type {
+  FaceScanFailure,
+  FaceScanMode,
+  PersonGroup,
+} from '../../shared/types/people';
+import type { Photo } from '../../shared/types/photo';
 import {
   detectFaces,
   initializeFaceDetection,
@@ -37,6 +42,11 @@ const PeopleView = () => {
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scanError, setScanError] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [failedPhotos, setFailedPhotos] = useState<Photo[] | null>(null);
+  const [failures, setFailures] = useState<Record<string, FaceScanFailure>>({});
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState<string | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   const [isHeaderScrolled, setIsHeaderScrolled] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -56,6 +66,8 @@ const PeopleView = () => {
   const autoScanStarted = useRef(false);
   const savingNameRef = useRef<string | null>(null);
   const mergeDialogRef = useRef<HTMLDialogElement>(null);
+  const detailsRequest = useRef(0);
+  const lastScanMode = useRef<FaceScanMode>('new');
 
   const loadPeople = async () => {
     setError(null);
@@ -81,9 +93,11 @@ const PeopleView = () => {
   };
 
   useEffect(() => {
+    const request = detailsRequest;
     void loadPeople();
     return () => {
       cancelled.current = true;
+      request.current++;
     };
   }, []);
 
@@ -102,6 +116,12 @@ const PeopleView = () => {
   const scanLibrary = useCallback(
     async (mode: FaceScanMode = 'new') => {
       if (!enabled || scanning) return;
+      lastScanMode.current = mode;
+      detailsRequest.current++;
+      setDetailsOpen(false);
+      setFailedPhotos(null);
+      setDetailsLoading(false);
+      setDetailsError(null);
       setError(null);
       setScanError(false);
       setPausedScanMode(null);
@@ -122,7 +142,7 @@ const PeopleView = () => {
             );
           } else if (mode === 'new' && queue.failed > 0) {
             setScanMessage(
-              `All ${queue.total} photos have been checked; ${queue.failed} could not be analyzed. Retry those photos when ready.`
+              `${queue.failed} ${queue.failed === 1 ? 'photo could' : 'photos could'} not be analyzed. Retry when ready.`
             );
           } else if (queue.checked === queue.total) {
             setScanMessage(
@@ -158,12 +178,15 @@ const PeopleView = () => {
         let resultGroups: PersonGroup[] | null = null;
         for (const photo of photos) {
           if (cancelled.current) break;
+          let stage: FaceScanFailure['stage'] = 'preview';
           try {
             const thumbnail = await window.electronAPI.getPhotoThumbnailData(
               photo.path
             );
             if (!thumbnail) throw new Error('Preview unavailable');
+            stage = 'analysis';
             const faces = await detectFaces(photo.path, thumbnail);
+            stage = 'save';
             const updatedGroups = await window.electronAPI.saveDetectedFaces(
               photo.path,
               photo.id,
@@ -174,46 +197,39 @@ const PeopleView = () => {
               setGroups(updatedGroups);
             }
             processed++;
-          } catch {
+          } catch (error) {
             failed++;
-            await window.electronAPI
-              .recordFaceScanFailure(photo.path, photo.id)
-              .catch(() => undefined);
+            await window.electronAPI.recordFaceScanFailure(
+              photo.path,
+              photo.id,
+              {
+                stage,
+                ...(error instanceof Error && error.message
+                  ? { detail: error.message.split('\n')[0].slice(0, 500) }
+                  : {}),
+              }
+            );
           }
           setProgress({ current: processed + failed, total: photos.length });
         }
 
+        const remainingFailed =
+          mode === 'all'
+            ? (await window.electronAPI.getFaceScanQueue('retry-failed')).failed
+            : mode === 'retry-failed'
+              ? Math.max(0, queue.failed - processed)
+              : queue.failed + failed;
+        setFailedScanCount(remainingFailed);
         if (cancelled.current) {
           setPausedScanMode(mode);
-          setFailedScanCount(
-            mode === 'all'
-              ? failed
-              : mode === 'retry-failed'
-                ? Math.max(0, queue.failed - processed) + failed
-                : queue.failed + failed
-          );
           setScanMessage(
             `Stopped after ${processed} photos. Completed results are saved on this device.`
           );
         } else if (failed > 0) {
-          setFailedScanCount(
-            mode === 'all'
-              ? failed
-              : mode === 'retry-failed'
-                ? Math.max(0, queue.failed - processed) + failed
-                : queue.failed + failed
-          );
           setScanMessage(
             `Checked ${processed} photos; ${failed} could not be analyzed. Their results are saved so you can retry only those photos.`
           );
         } else {
-          setFailedScanCount(
-            mode === 'all'
-              ? 0
-              : mode === 'retry-failed'
-                ? Math.max(0, queue.failed - processed)
-                : queue.failed
-          );
           setScanMessage(
             resultGroups
               ? `Checked ${processed} photos. People groups are updated below.`
@@ -224,7 +240,7 @@ const PeopleView = () => {
         setPreparing(false);
         setScanError(true);
         setError(
-          'The library could not be scanned. Your existing people groups are preserved; try again.'
+          'The library could not be scanned. Results saved so far are kept; try again.'
         );
       } finally {
         setScanning(false);
@@ -240,6 +256,40 @@ const PeopleView = () => {
       void scanLibrary('new');
     }
   }, [enabled, loading, scanLibrary]);
+
+  const loadFailedPhotos = async () => {
+    const request = ++detailsRequest.current;
+    setDetailsOpen(true);
+    setDetailsLoading(true);
+    setDetailsError(null);
+    setFailedPhotos(null);
+    try {
+      const queue = await window.electronAPI.getFaceScanQueue('retry-failed');
+      if (request !== detailsRequest.current) return;
+      setFailedPhotos(queue.photos);
+      setFailures(queue.failures ?? {});
+      if (queue.failed !== failedScanCount) setScanMessage(null);
+      setFailedScanCount(queue.failed);
+    } catch {
+      if (request === detailsRequest.current) {
+        setDetailsError('Affected photos could not be loaded. Try again.');
+      }
+    } finally {
+      if (request === detailsRequest.current) setDetailsLoading(false);
+    }
+  };
+
+  const showFailedPhoto = async (photo: Photo) => {
+    try {
+      const result = await window.electronAPI.showPhotoInFolder(photo.path);
+      if (!result.success) throw new Error('File unavailable');
+      setDetailsError(null);
+    } catch {
+      setDetailsError(
+        `“${photo.filename}” could not be shown. Check that the file and its drive are available, then try again.`
+      );
+    }
+  };
 
   const visibleGroups = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
@@ -568,7 +618,7 @@ const PeopleView = () => {
                       {pausedScanMode !== null
                         ? 'Scan paused'
                         : failedScanCount > 0
-                          ? `${failedScanCount} need attention`
+                          ? `${failedScanCount} ${failedScanCount === 1 ? 'photo needs' : 'photos need'} attention`
                           : 'Scan complete'}
                     </span>
                   )}
@@ -594,6 +644,128 @@ const PeopleView = () => {
       />
 
       <main className="albums-content people-content">
+        {enabled && !scanning && (failedScanCount > 0 || detailsOpen) && (
+          <Card
+            variant="custom-glass"
+            padding="p-5"
+            shadow="none"
+            rounded="md"
+            className="max-w-2xl"
+          >
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              {failedScanCount === 0
+                ? 'No photos need attention'
+                : `${failedScanCount} ${failedScanCount === 1 ? 'photo needs' : 'photos need'} attention`}
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
+              {failedScanCount > 0
+                ? 'Some photos could not be processed. Your original files and existing people groups are kept. Retry to update the results; photos with no detected faces are checked successfully.'
+                : 'There are no failed photos in your indexed libraries.'}
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {pausedScanMode === null && failedScanCount > 0 && (
+                <Button
+                  size="sm"
+                  onClick={() => void scanLibrary('retry-failed')}
+                >
+                  Retry these photos
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (detailsOpen) {
+                    detailsRequest.current++;
+                    setDetailsOpen(false);
+                    setDetailsLoading(false);
+                  } else void loadFailedPhotos();
+                }}
+                aria-expanded={detailsOpen}
+                aria-controls="failed-photo-list"
+              >
+                {detailsOpen ? 'Hide affected photos' : 'View affected photos'}
+              </Button>
+            </div>
+            {detailsOpen && (
+              <div id="failed-photo-list" className="mt-4">
+                {detailsLoading && (
+                  <p
+                    role="status"
+                    className="text-sm text-[var(--text-secondary)]"
+                  >
+                    Loading affected photos…
+                  </p>
+                )}
+                {detailsError && (
+                  <div
+                    role="alert"
+                    className="text-sm text-[var(--color-warning)]"
+                  >
+                    {detailsError}{' '}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void loadFailedPhotos()}
+                    >
+                      Reload list
+                    </Button>
+                  </div>
+                )}
+                {!detailsLoading &&
+                  failedPhotos &&
+                  (failedPhotos.length ? (
+                    <ul className="max-h-72 space-y-3 overflow-y-auto">
+                      {failedPhotos.map((photo) => (
+                        <li
+                          key={photo.path}
+                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="break-all text-sm font-medium text-[var(--text-primary)]">
+                              {photo.filename}
+                            </p>
+                            <p className="break-all text-xs text-[var(--text-secondary)]">
+                              {photo.path}
+                            </p>
+                            <p className="mt-2 text-sm text-[var(--text-secondary)]">
+                              {failures[photo.path]?.stage === 'preview'
+                                ? 'Photo preview could not be prepared.'
+                                : failures[photo.path]?.stage === 'analysis'
+                                  ? 'Face analysis failed.'
+                                  : failures[photo.path]?.stage === 'save'
+                                    ? 'Scan results could not be saved.'
+                                    : 'The exact reason was not saved. Retry to check again.'}
+                            </p>
+                            {failures[photo.path]?.detail && (
+                              <p className="mt-1 break-words text-xs text-[var(--text-secondary)]">
+                                {failures[photo.path].detail}
+                              </p>
+                            )}
+                          </div>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`Show ${photo.filename} in folder`}
+                            onClick={() => void showFailedPhoto(photo)}
+                          >
+                            Show in folder
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p
+                      role="status"
+                      className="text-sm text-[var(--text-secondary)]"
+                    >
+                      No affected photos remain in your indexed libraries.
+                    </p>
+                  ))}
+              </div>
+            )}
+          </Card>
+        )}
         {enabled && groups.length > 0 && (
           <div className="people-overview">
             <span className="rounded-full border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)]">
@@ -652,9 +824,7 @@ const PeopleView = () => {
               size="sm"
               onClick={() =>
                 scanError
-                  ? void scanLibrary(
-                      failedScanCount > 0 ? 'retry-failed' : 'new'
-                    )
+                  ? void scanLibrary(lastScanMode.current)
                   : void loadPeople()
               }
               className="mt-3"

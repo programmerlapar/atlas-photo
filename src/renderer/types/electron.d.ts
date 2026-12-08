@@ -2,6 +2,7 @@ import type { Photo } from '../../shared/types/photo';
 import type {
   DetectedFace,
   FaceScanMode,
+  FaceScanFailure,
   FaceScanQueue,
   PersonGroup,
 } from '../../shared/types/people';
@@ -28,7 +29,11 @@ export interface ElectronAPI {
     photoId: string,
     faces: DetectedFace[]
   ) => Promise<PersonGroup[] | null>;
-  recordFaceScanFailure: (photoPath: string, photoId: string) => Promise<void>;
+  recordFaceScanFailure: (
+    photoPath: string,
+    photoId: string,
+    failure?: FaceScanFailure
+  ) => Promise<void>;
   renamePerson: (personId: string, name: string) => Promise<PersonGroup[]>;
   mergePeople: (
     sourcePersonId: string,

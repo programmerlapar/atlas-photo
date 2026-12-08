@@ -12,6 +12,7 @@ import { join } from 'path';
 import type {
   DetectedFace,
   FaceScanMode,
+  FaceScanFailure,
   FaceScanQueue,
   PersonGroup,
   StoredFace,
@@ -51,12 +52,14 @@ interface PeopleIndexV3Data {
 interface PhotoScanState {
   photoId: string;
   status: 'complete' | 'failed';
+  failure?: FaceScanFailure;
 }
 
 type PhotoScanJournalEvent = {
   photoPath: string;
   photoId: string;
   status: 'complete' | 'failed' | 'removed';
+  failure?: FaceScanFailure;
 };
 
 const MAX_SCAN_JOURNAL_BYTES = 1024 * 1024;
@@ -147,16 +150,35 @@ export class PeopleIndex {
     const queuedPhotos = photos.filter((photo) => {
       const state = scanStates.get(photo.path);
       if (mode === 'all') return true;
+      if (mode === 'retry-failed') {
+        return state?.photoId === photo.id && state.status === 'failed';
+      }
       if (
         state?.photoId !== photo.id ||
         (state.status !== 'complete' && state.status !== 'failed')
       ) {
         return true;
       }
-      return mode === 'retry-failed' && state.status === 'failed';
+      return false;
     });
 
-    return { photos: queuedPhotos, total: photos.length, checked, failed };
+    const failures = Object.fromEntries(
+      photos.flatMap((photo) => {
+        const state = scanStates.get(photo.path);
+        return state?.photoId === photo.id &&
+          state.status === 'failed' &&
+          state.failure
+          ? [[photo.path, state.failure]]
+          : [];
+      })
+    );
+    return {
+      photos: queuedPhotos,
+      total: photos.length,
+      checked,
+      failed,
+      ...(Object.keys(failures).length ? { failures } : {}),
+    };
   }
 
   async savePhotoFaces(
@@ -193,9 +215,10 @@ export class PeopleIndex {
 
   async recordPhotoScanFailure(
     photoPath: string,
-    photoId: string
+    photoId: string,
+    failure?: FaceScanFailure
   ): Promise<void> {
-    await this.appendScanState(photoPath, photoId, 'failed');
+    await this.appendScanState(photoPath, photoId, 'failed', failure);
   }
 
   async renamePerson(personId: string, name: string): Promise<PersonGroup[]> {
@@ -420,6 +443,13 @@ export class PeopleIndex {
             states.set(event.photoPath, {
               photoId: event.photoId,
               status: event.status,
+              ...(event.status === 'failed' &&
+              event.failure &&
+              ['preview', 'analysis', 'save'].includes(event.failure.stage) &&
+              (event.failure.detail === undefined ||
+                typeof event.failure.detail === 'string')
+                ? { failure: event.failure }
+                : {}),
             });
           }
         } catch {
@@ -436,17 +466,28 @@ export class PeopleIndex {
   private async appendScanState(
     photoPath: string,
     photoId: string,
-    status: PhotoScanJournalEvent['status']
+    status: PhotoScanJournalEvent['status'],
+    failure?: FaceScanFailure
   ): Promise<void> {
     const states = await this.loadScanStates();
-    const event: PhotoScanJournalEvent = { photoPath, photoId, status };
+    const event: PhotoScanJournalEvent = {
+      photoPath,
+      photoId,
+      status,
+      ...(failure ? { failure } : {}),
+    };
     const line = `${JSON.stringify(event)}\n`;
     const write = this.scanWriteQueue.then(async () => {
       const directory = join(app.getPath('userData'), 'storage');
       await mkdir(directory, { recursive: true });
       await appendFile(this.scanStatePath, line, 'utf8');
       if (status === 'removed') states.delete(photoPath);
-      else states.set(photoPath, { photoId, status });
+      else
+        states.set(photoPath, {
+          photoId,
+          status,
+          ...(failure ? { failure } : {}),
+        });
       this.scanJournalBytes += Buffer.byteLength(line);
       if (
         this.scanJournalBytes - this.scanSnapshotBytes >
