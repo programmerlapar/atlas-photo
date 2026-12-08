@@ -1,7 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLastObserver } from '../../__tests__/setup';
 import PeopleView from '../PeopleView';
 
 const { navigate, detectFaces, initializeFaceDetection } = vi.hoisted(() => ({
@@ -22,7 +23,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.electronAPI.getFaceGroupingEnabled = vi.fn(async () => true);
   window.electronAPI.getPeopleGroups = vi.fn(async () => []);
-  window.electronAPI.getLibraryPhotos = vi.fn(async () => []);
   window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
     photos: [],
     total: 0,
@@ -31,6 +31,9 @@ beforeEach(() => {
   }));
   window.electronAPI.getPhotoThumbnailData = vi.fn(
     async () => new Uint8Array([1])
+  );
+  window.electronAPI.generateThumbnail = vi.fn(
+    async () => '/thumbs/generated-person.jpg'
   );
   window.electronAPI.saveDetectedFaces = vi.fn(async () => null);
   window.electronAPI.recordFaceScanFailure = vi.fn(async () => undefined);
@@ -554,12 +557,52 @@ describe('PeopleView', () => {
     const portrait = await screen.findByRole('button', {
       name: "View Alex's 2 photos",
     });
+    const observer = getLastObserver();
+    act(() => observer?.triggerIntersect());
+    await waitFor(() =>
+      expect(window.electronAPI.generateThumbnail).toHaveBeenCalledWith(
+        '/library/custom-cover.jpg',
+        'visible'
+      )
+    );
     expect(portrait.querySelector('img')?.getAttribute('src')).toContain(
-      'L2xpYnJhcnkvY3VzdG9tLWNvdmVyLmpwZw'
+      'L3RodW1icy9nZW5lcmF0ZWQtcGVyc29uLmpwZw'
     );
     await user.click(portrait);
 
     expect(navigate).toHaveBeenCalledWith('/people/person%2Fone');
+  });
+
+  it('generates a cached thumbnail for a person cover that lacks one', async () => {
+    window.electronAPI.getPeopleGroups = vi.fn(async () => [
+      {
+        id: 'person-1',
+        name: 'Alex',
+        photoPaths: ['/library/alex.jpg'],
+        faceCount: 1,
+      },
+    ]);
+    const user = userEvent.setup();
+    render(<PeopleView />);
+
+    const portrait = await screen.findByRole('button', {
+      name: "View Alex's 1 photo",
+    });
+    const observer = getLastObserver();
+    expect(observer).not.toBeNull();
+    act(() => observer?.triggerIntersect());
+
+    await waitFor(() =>
+      expect(window.electronAPI.generateThumbnail).toHaveBeenCalledWith(
+        '/library/alex.jpg',
+        'visible'
+      )
+    );
+    expect(portrait.querySelector('img')?.getAttribute('src')).toContain(
+      'L3RodW1icy9nZW5lcmF0ZWQtcGVyc29uLmpwZw'
+    );
+    await user.click(portrait);
+    expect(navigate).toHaveBeenCalledWith('/people/person-1');
   });
 
   it('keeps the merge decision available after a merge failure', async () => {
