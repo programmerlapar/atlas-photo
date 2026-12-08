@@ -3,6 +3,7 @@ import type { Photo } from '../shared/types/photo';
 import type {
   DetectedFace,
   FaceScanMode,
+  FaceScanFailure,
   FaceScanQueue,
   PersonGroup,
 } from '../shared/types/people';
@@ -47,11 +48,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       photoId,
       faces
     ) as Promise<PersonGroup[] | null>,
-  recordFaceScanFailure: (photoPath: string, photoId: string) =>
+  recordFaceScanFailure: (
+    photoPath: string,
+    photoId: string,
+    failure?: FaceScanFailure
+  ) =>
     ipcRenderer.invoke(
       'record-face-scan-failure',
       photoPath,
-      photoId
+      photoId,
+      failure
     ) as Promise<void>,
   renamePerson: (personId: string, name: string) =>
     ipcRenderer.invoke('rename-person', personId, name) as Promise<

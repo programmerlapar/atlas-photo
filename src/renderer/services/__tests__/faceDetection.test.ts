@@ -23,12 +23,18 @@ afterEach(() => {
 });
 
 describe('faceDetection', () => {
+  it('treats an image without faces as a successful empty result', async () => {
+    const bitmap = { close: vi.fn() } as unknown as ImageBitmap;
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(bitmap));
+    detect.mockResolvedValue({ face: [] });
+    await expect(
+      detectFaces('/library/graphic.png', new Uint8Array([1]))
+    ).resolves.toEqual([]);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
   it('loads the local models, keeps only valid face embeddings, and releases the bitmap', async () => {
     const bitmap = { close: vi.fn() } as unknown as ImageBitmap;
-    vi.stubGlobal(
-      'createImageBitmap',
-      vi.fn().mockResolvedValue(bitmap)
-    );
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue(bitmap));
     load.mockResolvedValue(undefined);
     detect.mockResolvedValue({
       face: [
@@ -42,7 +48,10 @@ describe('faceDetection', () => {
     });
 
     await initializeFaceDetection();
-    const faces = await detectFaces('/library/photo.jpg', new Uint8Array([1, 2]));
+    const faces = await detectFaces(
+      '/library/photo.jpg',
+      new Uint8Array([1, 2])
+    );
 
     expect(load).toHaveBeenCalledOnce();
     expect(faces).toEqual([

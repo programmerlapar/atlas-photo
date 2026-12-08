@@ -6,6 +6,7 @@ import { app } from 'electron';
 import { isMacOSMetadataFile } from '../../shared/constants/fileTypes';
 import convert from 'heic-convert';
 import * as exifr from 'exifr';
+import { createHash } from 'crypto';
 
 async function readBytes(filePath: string, count: number): Promise<Buffer> {
   const fh = await open(filePath, 'r');
@@ -43,10 +44,14 @@ export const generateThumbnail = async (
       await mkdir(cacheDir, { recursive: true });
     }
 
-    // Generate cache file path based on photo path hash
-    const pathHash = Buffer.from(photoPath)
+    // Preserve existing short cache keys, but bound long names for filesystems
+    // with a 255-byte per-component limit (including size/version suffixes).
+    const encodedPath = Buffer.from(photoPath)
       .toString('base64')
       .replace(/[/+=]/g, '_');
+    const pathHash = encodedPath.length > 220
+      ? `sha256-${createHash('sha256').update(photoPath).digest('hex')}`
+      : encodedPath;
     // Versioned cache key: bump when generation pipeline changes (e.g. EXIF
     // auto-rotation) so stale, incorrectly-oriented thumbnails are regenerated.
     const thumbVersion = 'v2';

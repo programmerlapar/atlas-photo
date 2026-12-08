@@ -174,6 +174,193 @@ describe('PeopleView', () => {
     ).toBeInTheDocument();
   });
 
+  it('explains scan failures and lets users inspect affected files', async () => {
+    const user = userEvent.setup();
+    const photo = {
+      id: '1',
+      path: '/library/missing.jpg',
+      filename: 'missing.jpg',
+    };
+    window.electronAPI.getFaceScanQueue = vi.fn(async (mode) => ({
+      photos: mode === 'retry-failed' ? [photo] : [],
+      total: 1,
+      checked: 0,
+      failed: 1,
+    }));
+    window.electronAPI.showPhotoInFolder = vi.fn(async () => ({
+      success: false,
+      error: 'File not found',
+    }));
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'View affected photos' })
+    );
+    expect(await screen.findByText('/library/missing.jpg')).toBeInTheDocument();
+    expect(screen.getByText(/exact reason was not saved/i)).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'Show missing.jpg in folder' })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'could not be shown'
+    );
+  });
+
+  it('shows the recorded failing step and diagnostic for a photo', async () => {
+    const user = userEvent.setup();
+    const photo = {
+      id: '1',
+      path: '/library/image.png',
+      filename: 'image.png',
+    };
+    window.electronAPI.getFaceScanQueue = vi.fn(async (mode) => ({
+      photos: mode === 'retry-failed' ? [photo] : [],
+      total: 1,
+      checked: 0,
+      failed: 1,
+      failures: {
+        [photo.path]: { stage: 'analysis' as const, detail: 'GPU unavailable' },
+      },
+    }));
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'View affected photos' })
+    );
+    expect(await screen.findByText(/Face analysis failed/)).toBeInTheDocument();
+    expect(screen.getByText('GPU unavailable')).toBeInTheDocument();
+  });
+
+  it.each(['preview', 'analysis', 'save'] as const)(
+    'records the %s step when scanning fails',
+    async (stage) => {
+      const photo = {
+        id: '1',
+        path: '/library/image.png',
+        filename: 'image.png',
+      };
+      window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
+        photos: [photo],
+        total: 1,
+        checked: 0,
+        failed: 0,
+      }));
+      detectFaces.mockResolvedValue([]);
+      if (stage === 'preview')
+        window.electronAPI.getPhotoThumbnailData = vi
+          .fn()
+          .mockRejectedValue(new Error('preview error'));
+      if (stage === 'analysis')
+        detectFaces.mockRejectedValue(new Error('analysis error'));
+      if (stage === 'save')
+        window.electronAPI.saveDetectedFaces = vi
+          .fn()
+          .mockRejectedValue(new Error('save error'));
+      render(<PeopleView />);
+      await waitFor(() =>
+        expect(window.electronAPI.recordFaceScanFailure).toHaveBeenCalledWith(
+          photo.path,
+          photo.id,
+          { stage, detail: `${stage} error` }
+        )
+      );
+    }
+  );
+
+  it('does not increase the failed count when a retry fails again', async () => {
+    const user = userEvent.setup();
+    const photo = {
+      id: '1',
+      path: '/library/failed.jpg',
+      filename: 'failed.jpg',
+    };
+    window.electronAPI.getFaceScanQueue = vi.fn(async (mode) => ({
+      photos: mode === 'retry-failed' ? [photo] : [],
+      total: 1,
+      checked: 0,
+      failed: 1,
+    }));
+    detectFaces.mockRejectedValue(new Error('analysis failed'));
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Retry failed photos' })
+    );
+    await screen.findByText(/Checked 0 photos; 1 could not be analyzed/);
+    expect(
+      screen.getByRole('heading', { name: '1 photo needs attention' })
+    ).toBeInTheDocument();
+  });
+
+  it('recovers when the affected photo list cannot be loaded', async () => {
+    const user = userEvent.setup();
+    const photo = { id: '1', path: '/library/one.jpg', filename: 'one.jpg' };
+    window.electronAPI.getFaceScanQueue = vi
+      .fn()
+      .mockResolvedValueOnce({ photos: [], total: 1, checked: 0, failed: 1 })
+      .mockRejectedValueOnce(new Error('storage unavailable'))
+      .mockResolvedValueOnce({
+        photos: [photo],
+        total: 1,
+        checked: 0,
+        failed: 1,
+      });
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'View affected photos' })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Affected photos could not be loaded'
+    );
+    await user.click(screen.getByRole('button', { name: 'Reload list' }));
+    expect(await screen.findByText('/library/one.jpg')).toBeInTheDocument();
+  });
+
+  it('shows a resolved state when affected photos disappear before the list loads', async () => {
+    const user = userEvent.setup();
+    window.electronAPI.getFaceScanQueue = vi
+      .fn()
+      .mockResolvedValueOnce({ photos: [], total: 1, checked: 0, failed: 1 })
+      .mockResolvedValueOnce({ photos: [], total: 1, checked: 1, failed: 0 });
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'View affected photos' })
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'No photos need attention' })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Some photos could not be processed/)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/1 photo could not be analyzed/)
+    ).not.toBeInTheDocument();
+  });
+
+  it('reports a scan error rather than claiming failed photos were saved when recording fails', async () => {
+    const user = userEvent.setup();
+    const photo = { id: '1', path: '/library/one.jpg', filename: 'one.jpg' };
+    window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
+      photos: [photo],
+      total: 1,
+      checked: 0,
+      failed: 0,
+    }));
+    detectFaces
+      .mockRejectedValueOnce(new Error('analysis failed'))
+      .mockResolvedValueOnce([]);
+    window.electronAPI.recordFaceScanFailure = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('disk unavailable'));
+    render(<PeopleView />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The library could not be scanned'
+    );
+    await user.click(screen.getByRole('button', { name: 'Retry scan' }));
+    expect(
+      await screen.findByText(
+        'Checked 1 photos. No new faces were found in those photos.'
+      )
+    ).toBeInTheDocument();
+  });
+
   it('preserves the scan context and safely retries model preparation errors', async () => {
     const user = userEvent.setup();
     const photo = {

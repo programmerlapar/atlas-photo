@@ -234,6 +234,59 @@ describe('PeopleIndex', () => {
     });
   });
 
+  it('retries only failed photos, excluding unchecked and changed photos', async () => {
+    const index = new PeopleIndex();
+    const failed = {
+      id: '1',
+      path: '/library/failed.jpg',
+      filename: 'failed.jpg',
+    };
+    const unchecked = {
+      id: '2',
+      path: '/library/new.jpg',
+      filename: 'new.jpg',
+    };
+    const changed = {
+      id: 'new-id',
+      path: '/library/changed.jpg',
+      filename: 'changed.jpg',
+    };
+    await index.recordPhotoScanFailure(failed.path, failed.id);
+    await index.recordPhotoScanFailure(changed.path, 'old-id');
+    expect(
+      await index.getFaceScanQueue([failed, unchecked, changed], 'retry-failed')
+    ).toEqual({
+      photos: [failed],
+      total: 3,
+      checked: 0,
+      failed: 1,
+    });
+  });
+
+  it('preserves the failing step and diagnostic across restarts and clears it after success', async () => {
+    const photo = {
+      id: '1',
+      path: '/library/image.png',
+      filename: 'image.png',
+    };
+    const index = new PeopleIndex();
+    await index.recordPhotoScanFailure(photo.path, photo.id, {
+      stage: 'analysis',
+      detail: 'GPU unavailable',
+    });
+    const restored = new PeopleIndex();
+    expect(
+      (await restored.getFaceScanQueue([photo], 'retry-failed')).failures
+    ).toEqual({
+      [photo.path]: { stage: 'analysis', detail: 'GPU unavailable' },
+    });
+    await restored.savePhotoFaces(photo.path, photo.id, []);
+    expect(
+      (await new PeopleIndex().getFaceScanQueue([photo], 'retry-failed'))
+        .failures
+    ).toBeUndefined();
+  });
+
   it('persists face groups and user-assigned names across index instances', async () => {
     const firstIndex = new PeopleIndex();
     const groups = await firstIndex.savePhotoFaces(

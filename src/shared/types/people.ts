@@ -20,9 +20,15 @@ export interface PersonGroup {
 
 export type FaceScanMode = 'new' | 'retry-failed' | 'all';
 
+export interface FaceScanFailure {
+  stage: 'preview' | 'analysis' | 'save';
+  detail?: string;
+}
+
 export interface FaceScanQueue {
   photos: Photo[];
   total: number;
   checked: number;
   failed: number;
+  failures?: Record<string, FaceScanFailure>;
 }
