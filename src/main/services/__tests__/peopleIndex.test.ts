@@ -48,7 +48,7 @@ describe('PeopleIndex', () => {
       JSON.parse(
         readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
       ).version
-    ).toBe(3);
+    ).toBe(4);
   });
 
   it('moves existing per-photo scan markers from v2 into the compact journal', async () => {
@@ -84,7 +84,24 @@ describe('PeopleIndex', () => {
       JSON.parse(
         readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
       ).version
-    ).toBe(3);
+    ).toBe(4);
+  });
+
+  it('adds empty person thumbnail metadata when migrating version 3 data', async () => {
+    const storageDirectory = join(userDataPath, 'storage');
+    mkdirSync(storageDirectory);
+    writeFileSync(
+      join(storageDirectory, 'people-index-v1.json'),
+      JSON.stringify({ version: 3, faces: [], names: {} })
+    );
+
+    await expect(new PeopleIndex().getGroups()).resolves.toEqual([]);
+
+    const migrated = JSON.parse(
+      readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
+    );
+    expect(migrated.version).toBe(4);
+    expect(migrated.coverPhotoPaths).toEqual({});
   });
 
   it('remembers zero-face scans without rewriting the face index', async () => {
@@ -245,6 +262,112 @@ describe('PeopleIndex', () => {
         faceCount: 1,
       },
     ]);
+  });
+
+  it('persists a custom person thumbnail and rejects photos outside the group', async () => {
+    const index = new PeopleIndex();
+    const groups = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 0 ? 1 : 0
+        ),
+      },
+    ]);
+    if (!groups) throw new Error('Expected a detected person group');
+
+    await index.setPersonCover(groups[0].id, '/library/one.jpg');
+
+    await expect(new PeopleIndex().getGroups()).resolves.toEqual([
+      {
+        ...groups[0],
+        coverPhotoPath: '/library/one.jpg',
+      },
+    ]);
+    await expect(
+      index.setPersonCover(groups[0].id, '/library/not-in-group.jpg')
+    ).rejects.toThrow('Photo is not part of this person group');
+  });
+
+  it('rolls back a failed thumbnail write and allows a clean retry', async () => {
+    const index = new PeopleIndex();
+    const groups = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 0 ? 1 : 0
+        ),
+      },
+    ]);
+    if (!groups) throw new Error('Expected a detected person group');
+    const temporaryPath = join(
+      userDataPath,
+      'storage',
+      'people-index-v1.json.tmp'
+    );
+    mkdirSync(temporaryPath);
+
+    await expect(
+      index.setPersonCover(groups[0].id, '/library/one.jpg')
+    ).rejects.toMatchObject({ code: 'EISDIR' });
+    await expect(index.getGroups()).resolves.toEqual(groups);
+
+    rmSync(temporaryPath, { recursive: true, force: true });
+    await expect(
+      index.setPersonCover(groups[0].id, '/library/one.jpg')
+    ).resolves.toEqual([{ ...groups[0], coverPhotoPath: '/library/one.jpg' }]);
+    await expect(new PeopleIndex().getGroups()).resolves.toEqual([
+      { ...groups[0], coverPhotoPath: '/library/one.jpg' },
+    ]);
+  });
+
+  it('merges two person groups while preserving every face and the chosen name', async () => {
+    const index = new PeopleIndex();
+    const first = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 0 ? 1 : 0
+        ),
+      },
+    ]);
+    const second = await index.savePhotoFaces('/library/two.jpg', 'photo-2', [
+      {
+        photoPath: '/library/two.jpg',
+        box: [0.2, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 1 ? 1 : 0
+        ),
+      },
+    ]);
+    if (!first || !second) throw new Error('Expected both groups to exist');
+    const firstGroup = first.find((group) =>
+      group.photoPaths.includes('/library/one.jpg')
+    );
+    const secondGroup = second.find((group) =>
+      group.photoPaths.includes('/library/two.jpg')
+    );
+    if (!firstGroup || !secondGroup)
+      throw new Error('Expected separate groups');
+    await index.renamePerson(firstGroup.id, 'Alex');
+    await index.renamePerson(secondGroup.id, 'Alex');
+    await index.setPersonCover(secondGroup.id, '/library/two.jpg');
+
+    const merged = await index.mergePeople(secondGroup.id, firstGroup.id);
+
+    expect(merged).toEqual([
+      {
+        id: firstGroup.id,
+        name: 'Alex',
+        photoPaths: ['/library/one.jpg', '/library/two.jpg'],
+        faceCount: 2,
+        coverPhotoPath: '/library/two.jpg',
+      },
+    ]);
+    expect(await new PeopleIndex().getGroups()).toEqual(merged);
   });
 
   it('deletes persisted face data when cleared', async () => {

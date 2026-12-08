@@ -35,6 +35,7 @@ beforeEach(() => {
   window.electronAPI.saveDetectedFaces = vi.fn(async () => null);
   window.electronAPI.recordFaceScanFailure = vi.fn(async () => undefined);
   window.electronAPI.renamePerson = vi.fn(async () => []);
+  window.electronAPI.mergePeople = vi.fn(async () => []);
   window.electronAPI.forgetPerson = vi.fn(async () => []);
   initializeFaceDetection.mockResolvedValue(undefined);
 });
@@ -465,6 +466,146 @@ describe('PeopleView', () => {
     expect(
       await screen.findByRole('article', { name: 'Taylor, 1 photo' })
     ).toBeInTheDocument();
+  });
+
+  it('asks before merging an existing name and keeps groups separate on cancel', async () => {
+    const user = userEvent.setup();
+    const source = {
+      id: 'source',
+      name: '',
+      photoPaths: ['/library/source.jpg'],
+      faceCount: 1,
+    };
+    const target = {
+      id: 'target',
+      name: 'Alex',
+      photoPaths: ['/library/alex.jpg', '/library/alex-2.jpg'],
+      faceCount: 2,
+    };
+    const merged = [
+      {
+        ...target,
+        photoPaths: [...target.photoPaths, ...source.photoPaths],
+        faceCount: 3,
+      },
+    ];
+    window.electronAPI.getPeopleGroups = vi.fn(async () => [source, target]);
+    window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
+      photos: [],
+      total: 3,
+      checked: 3,
+      failed: 0,
+    }));
+    window.electronAPI.mergePeople = vi.fn(async () => merged);
+
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Rename unnamed person' })
+    );
+    const input = screen.getByLabelText('Person name');
+    await user.type(input, 'aLeX');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    const prompt = await screen.findByRole('alertdialog');
+    expect(prompt).toHaveTextContent('Alex already has this name and 2 photos');
+    expect(prompt).toHaveTextContent('Merge 1 photo');
+    expect(window.electronAPI.renamePerson).not.toHaveBeenCalled();
+    await user.click(
+      within(prompt).getByRole('button', { name: 'Keep separate' })
+    );
+    expect(input).toHaveValue('aLeX');
+    expect(window.electronAPI.mergePeople).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Merge people',
+      })
+    );
+    expect(window.electronAPI.mergePeople).toHaveBeenCalledWith(
+      'source',
+      'target'
+    );
+    expect(
+      await screen.findByRole('article', { name: 'Alex, 3 photos' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('opens the selected person photo gallery from the portrait', async () => {
+    const user = userEvent.setup();
+    window.electronAPI.getPeopleGroups = vi.fn(async () => [
+      {
+        id: 'person/one',
+        name: 'Alex',
+        photoPaths: ['/library/alex.jpg', '/library/custom-cover.jpg'],
+        faceCount: 2,
+        coverPhotoPath: '/library/custom-cover.jpg',
+      },
+    ]);
+    window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
+      photos: [],
+      total: 1,
+      checked: 1,
+      failed: 0,
+    }));
+
+    render(<PeopleView />);
+    const portrait = await screen.findByRole('button', {
+      name: "View Alex's 2 photos",
+    });
+    expect(portrait.querySelector('img')?.getAttribute('src')).toContain(
+      'L2xpYnJhcnkvY3VzdG9tLWNvdmVyLmpwZw'
+    );
+    await user.click(portrait);
+
+    expect(navigate).toHaveBeenCalledWith('/people/person%2Fone');
+  });
+
+  it('keeps the merge decision available after a merge failure', async () => {
+    const user = userEvent.setup();
+    const source = {
+      id: 'source',
+      name: '',
+      photoPaths: ['/library/source.jpg'],
+      faceCount: 1,
+    };
+    const target = {
+      id: 'target',
+      name: 'Alex',
+      photoPaths: ['/library/alex.jpg'],
+      faceCount: 1,
+    };
+    window.electronAPI.getPeopleGroups = vi.fn(async () => [source, target]);
+    window.electronAPI.getFaceScanQueue = vi.fn(async () => ({
+      photos: [],
+      total: 2,
+      checked: 2,
+      failed: 0,
+    }));
+    window.electronAPI.mergePeople = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+
+    render(<PeopleView />);
+    await user.click(
+      await screen.findByRole('button', { name: 'Rename unnamed person' })
+    );
+    await user.type(screen.getByLabelText('Person name'), 'Alex');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    let prompt = await screen.findByRole('alertdialog');
+    await user.click(
+      within(prompt).getByRole('button', { name: 'Merge people' })
+    );
+
+    prompt = await screen.findByRole('alertdialog');
+    expect(prompt).toHaveTextContent(
+      'Your groups and photos are unchanged; try again'
+    );
+    expect(
+      within(prompt).getByRole('button', { name: 'Merge people' })
+    ).toBeEnabled();
+    expect(screen.getByLabelText('Person name')).toHaveValue('Alex');
   });
 
   it('preserves the draft and permits retry when a name save fails', async () => {

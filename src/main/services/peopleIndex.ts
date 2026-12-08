@@ -20,9 +20,10 @@ import type { Photo } from '../../shared/types/photo';
 import { assignFacesToPeople } from './peopleGrouping';
 
 interface PeopleIndexData {
-  version: 3;
+  version: 4;
   faces: StoredFace[];
   names: Record<string, string>;
+  coverPhotoPaths: Record<string, string>;
 }
 
 interface LegacyPeopleIndexData {
@@ -41,6 +42,12 @@ interface PeopleIndexV2Data {
   >;
 }
 
+interface PeopleIndexV3Data {
+  version: 3;
+  faces: StoredFace[];
+  names: Record<string, string>;
+}
+
 interface PhotoScanState {
   photoId: string;
   status: 'complete' | 'failed';
@@ -55,10 +62,26 @@ type PhotoScanJournalEvent = {
 const MAX_SCAN_JOURNAL_BYTES = 1024 * 1024;
 
 const emptyIndex = (): PeopleIndexData => ({
-  version: 3,
+  version: 4,
   faces: [],
   names: {},
+  coverPhotoPaths: {},
 });
+
+const pruneCoverPhotoPaths = (data: PeopleIndexData) => {
+  const photoPathsByPerson = new Map<string, Set<string>>();
+  for (const face of data.faces) {
+    const paths = photoPathsByPerson.get(face.personId) ?? new Set<string>();
+    paths.add(face.photoPath);
+    photoPathsByPerson.set(face.personId, paths);
+  }
+  data.coverPhotoPaths = Object.fromEntries(
+    Object.entries(data.coverPhotoPaths).filter(
+      ([personId, photoPath]) =>
+        photoPathsByPerson.get(personId)?.has(photoPath) ?? false
+    )
+  );
+};
 
 export class PeopleIndex {
   private readonly indexPath = join(
@@ -72,6 +95,7 @@ export class PeopleIndex {
     'people-scan-index-v1.jsonl'
   );
   private data: PeopleIndexData | null = null;
+  private committedSnapshot: string | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private scanWriteQueue: Promise<void> = Promise.resolve();
   private scanStates: Map<string, PhotoScanState> | null = null;
@@ -87,12 +111,21 @@ export class PeopleIndex {
       groups.set(face.personId, group);
     }
 
-    return Array.from(groups, ([id, faces]) => ({
-      id,
-      name: data.names[id] ?? '',
-      photoPaths: Array.from(new Set(faces.map((face) => face.photoPath))),
-      faceCount: faces.length,
-    })).sort((a, b) => b.faceCount - a.faceCount || a.id.localeCompare(b.id));
+    return Array.from(groups, ([id, faces]) => {
+      const photoPaths = Array.from(
+        new Set(faces.map((face) => face.photoPath))
+      );
+      const coverPhotoPath = data.coverPhotoPaths[id];
+      return {
+        id,
+        name: data.names[id] ?? '',
+        photoPaths,
+        faceCount: faces.length,
+        ...(coverPhotoPath && photoPaths.includes(coverPhotoPath)
+          ? { coverPhotoPath }
+          : {}),
+      };
+    }).sort((a, b) => b.faceCount - a.faceCount || a.id.localeCompare(b.id));
   }
 
   async getFaceScanQueue(
@@ -152,6 +185,7 @@ export class PeopleIndex {
     data.names = Object.fromEntries(
       Object.entries(data.names).filter(([id]) => personIds.has(id))
     );
+    pruneCoverPhotoPaths(data);
     await this.persist();
     await this.appendScanState(photoPath, photoId, 'complete');
     return this.getGroups();
@@ -176,6 +210,62 @@ export class PeopleIndex {
     return this.getGroups();
   }
 
+  async setPersonCover(
+    personId: string,
+    photoPath: string
+  ): Promise<PersonGroup[]> {
+    const data = await this.load();
+    if (!data.faces.some((face) => face.personId === personId)) {
+      throw new Error('Person group no longer exists');
+    }
+    if (
+      !data.faces.some(
+        (face) => face.personId === personId && face.photoPath === photoPath
+      )
+    ) {
+      throw new Error('Photo is not part of this person group');
+    }
+    data.coverPhotoPaths = {
+      ...data.coverPhotoPaths,
+      [personId]: photoPath,
+    };
+    await this.persist();
+    return this.getGroups();
+  }
+
+  async mergePeople(
+    sourcePersonId: string,
+    targetPersonId: string
+  ): Promise<PersonGroup[]> {
+    if (sourcePersonId === targetPersonId) {
+      throw new Error('Choose two different people to merge');
+    }
+    const data = await this.load();
+    const personIds = new Set(data.faces.map((face) => face.personId));
+    if (!personIds.has(sourcePersonId) || !personIds.has(targetPersonId)) {
+      throw new Error('Person group no longer exists');
+    }
+
+    data.names = { ...data.names };
+    data.coverPhotoPaths = { ...data.coverPhotoPaths };
+    data.faces = data.faces.map((face) =>
+      face.personId === sourcePersonId
+        ? { ...face, personId: targetPersonId }
+        : face
+    );
+    delete data.names[sourcePersonId];
+    if (
+      !data.coverPhotoPaths[targetPersonId] &&
+      data.coverPhotoPaths[sourcePersonId]
+    ) {
+      data.coverPhotoPaths[targetPersonId] =
+        data.coverPhotoPaths[sourcePersonId];
+    }
+    delete data.coverPhotoPaths[sourcePersonId];
+    await this.persist();
+    return this.getGroups();
+  }
+
   async forgetPerson(personId: string): Promise<PersonGroup[]> {
     const data = await this.load();
     if (!data.faces.some((face) => face.personId === personId)) {
@@ -183,6 +273,7 @@ export class PeopleIndex {
     }
     data.faces = data.faces.filter((face) => face.personId !== personId);
     delete data.names[personId];
+    delete data.coverPhotoPaths[personId];
     await this.persist();
     return this.getGroups();
   }
@@ -198,6 +289,7 @@ export class PeopleIndex {
       data.names = Object.fromEntries(
         Object.entries(data.names).filter(([id]) => personIds.has(id))
       );
+      pruneCoverPhotoPaths(data);
       await this.persist();
     }
     await this.appendScanState(photoPath, '', 'removed');
@@ -222,27 +314,34 @@ export class PeopleIndex {
     this.scanStates = new Map();
     this.scanJournalBytes = 0;
     this.scanSnapshotBytes = 0;
+    this.committedSnapshot = JSON.stringify(this.data);
   }
 
   private async load(): Promise<PeopleIndexData> {
     if (this.data) return this.data;
     if (!existsSync(this.indexPath)) {
       this.data = emptyIndex();
+      this.committedSnapshot = JSON.stringify(this.data);
       return this.data;
     }
     const parsed = JSON.parse(await readFile(this.indexPath, 'utf8')) as
-      PeopleIndexData | PeopleIndexV2Data | LegacyPeopleIndexData;
+      | PeopleIndexData
+      | PeopleIndexV3Data
+      | PeopleIndexV2Data
+      | LegacyPeopleIndexData;
     if (!Array.isArray(parsed.faces) || !parsed.names) {
       throw new Error(
         'People data could not be read. Disable and re-enable face grouping to clear it.'
       );
     }
-    if (parsed.version === 1 || parsed.version === 2) {
+    if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) {
       this.data = {
-        version: 3,
+        version: 4,
         faces: parsed.faces,
         names: parsed.names,
+        coverPhotoPaths: {},
       };
+      this.committedSnapshot = JSON.stringify(this.data);
       if (parsed.version === 2) {
         const states = new Map<string, PhotoScanState>(
           Object.entries(parsed.photoScanStates)
@@ -253,25 +352,51 @@ export class PeopleIndex {
       await this.persist();
       return this.data;
     }
-    if (parsed.version !== 3) {
+    if (parsed.version !== 4) {
       throw new Error(
         'People data could not be read. Disable and re-enable face grouping to clear it.'
       );
     }
-    this.data = parsed;
-    return parsed;
+    const covers = parsed.coverPhotoPaths;
+    this.data = {
+      ...parsed,
+      coverPhotoPaths:
+        covers && typeof covers === 'object' && !Array.isArray(covers)
+          ? Object.fromEntries(
+              Object.entries(covers).filter(
+                ([personId, photoPath]) =>
+                  typeof personId === 'string' && typeof photoPath === 'string'
+              )
+            )
+          : {},
+    };
+    pruneCoverPhotoPaths(this.data);
+    this.committedSnapshot = JSON.stringify(this.data);
+    return this.data;
   }
 
   private async persist(): Promise<void> {
     const data = await this.load();
-    this.writeQueue = this.writeQueue.then(async () => {
-      const directory = join(app.getPath('userData'), 'storage');
-      await mkdir(directory, { recursive: true });
-      const temporaryPath = `${this.indexPath}.tmp`;
-      await writeFile(temporaryPath, JSON.stringify(data), 'utf8');
-      await rename(temporaryPath, this.indexPath);
-    });
-    return this.writeQueue;
+    const snapshot = JSON.stringify(data);
+    const nextWrite = this.writeQueue
+      .catch(() => undefined)
+      .then(async () => {
+        const directory = join(app.getPath('userData'), 'storage');
+        await mkdir(directory, { recursive: true });
+        const temporaryPath = `${this.indexPath}.tmp`;
+        await writeFile(temporaryPath, snapshot, 'utf8');
+        await rename(temporaryPath, this.indexPath);
+        this.committedSnapshot = snapshot;
+      });
+    this.writeQueue = nextWrite;
+    try {
+      await nextWrite;
+    } catch (error) {
+      if (this.data === data && this.committedSnapshot) {
+        this.data = JSON.parse(this.committedSnapshot) as PeopleIndexData;
+      }
+      throw error;
+    }
   }
 
   private async loadScanStates(): Promise<Map<string, PhotoScanState>> {

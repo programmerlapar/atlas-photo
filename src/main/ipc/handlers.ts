@@ -434,6 +434,44 @@ export const setupIpcHandlers = () => {
     })
   );
 
+  ipcMain.handle(
+    'merge-people',
+    (_event, sourcePersonId: unknown, targetPersonId: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof sourcePersonId !== 'string' ||
+          sourcePersonId.length > 120 ||
+          typeof targetPersonId !== 'string' ||
+          targetPersonId.length > 120
+        ) {
+          throw new Error('Invalid person group');
+        }
+        return peopleIndex.mergePeople(sourcePersonId, targetPersonId);
+      })
+  );
+
+  ipcMain.handle(
+    'set-person-cover',
+    (_event, personId: unknown, photoPath: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof personId !== 'string' ||
+          personId.length > 120 ||
+          typeof photoPath !== 'string' ||
+          photoPath.length > 32768
+        ) {
+          throw new Error('Invalid person thumbnail');
+        }
+        return peopleIndex.setPersonCover(personId, photoPath);
+      })
+  );
+
   ipcMain.handle('forget-person', (_event, personId: unknown) =>
     withFaceDataLock(async () => {
       if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {

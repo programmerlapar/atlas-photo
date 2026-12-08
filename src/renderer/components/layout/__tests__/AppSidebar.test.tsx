@@ -7,6 +7,23 @@ import { removeRecentDirectory } from '../../../services/api';
 const albumPath = '/photos/vacation';
 
 describe('AppSidebar', () => {
+  it('keeps People selected on a person detail route', async () => {
+    window.electronAPI.getRecentDirectories = vi.fn(async () => []);
+    render(
+      <MemoryRouter initialEntries={['/people/person-1']}>
+        <AppSidebar />
+      </MemoryRouter>
+    );
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole('button', { name: 'People' })
+          .getAttribute('aria-current')
+      ).toBe('page')
+    );
+  });
+
   it('removes an album immediately after it is removed from collections', async () => {
     let recentDirectories = [albumPath];
     window.electronAPI.getRecentDirectories = vi.fn(async () => [
