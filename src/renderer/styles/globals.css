@@ -910,6 +910,38 @@ html[data-albums-header-scrolled='true']
     transform 150ms var(--transition-ios);
 }
 
+.people-avatar-photo {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--photos-divider);
+  border-radius: 50%;
+  background: var(--photos-control-bg);
+}
+
+.people-avatar-photo .photo-tile {
+  width: 100%;
+  height: 100%;
+  flex: 0 0 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+
+.people-avatar-photo .photo-tile-media {
+  border-radius: 50%;
+}
+
+.people-avatar-photo .photo-tile:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: -3px;
+}
+
+.people-avatar-photo-empty {
+  padding: 0;
+  color: var(--text-tertiary);
+}
+
 .people-person-action {
   display: inline-flex;
   width: 40px;

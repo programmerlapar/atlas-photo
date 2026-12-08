@@ -17,9 +17,9 @@ import {
   detectFaces,
   initializeFaceDetection,
 } from '../services/faceDetection';
-import { encodeFilePath } from '../utils/photoId';
 import { Button, Card } from '../components/ui';
 import { Toolbar } from '../components/layout';
+import PhotoCard from '../components/gallery/PhotoCard';
 
 const PeopleView = () => {
   const navigate = useMotionNavigate();
@@ -47,7 +47,6 @@ const PeopleView = () => {
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
-  const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
   const [mergePrompt, setMergePrompt] = useState<{
     source: PersonGroup;
     target: PersonGroup;
@@ -864,6 +863,13 @@ const PeopleView = () => {
               >
                 {visibleGroups.map((group) => {
                   const cover = group.coverPhotoPath ?? group.photoPaths[0];
+                  const coverPhoto = cover
+                    ? {
+                        id: group.id,
+                        path: cover,
+                        filename: cover.split(/[/\\]/).pop() || cover,
+                      }
+                    : undefined;
                   const name = group.name.trim() || 'Unnamed person';
                   const photoCount = group.photoPaths.length;
                   const avatar = (
@@ -874,36 +880,36 @@ const PeopleView = () => {
                           : 'h-16 w-16'
                       }`}
                     >
-                      <button
-                        type="button"
-                        aria-label={`View ${name}'s ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`}
-                        onClick={() =>
-                          navigate(`/people/${encodeURIComponent(group.id)}`)
-                        }
-                        className="absolute inset-0 overflow-hidden rounded-full border border-[var(--photos-divider)] bg-[var(--photos-control-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                      >
-                        {cover && !failedCovers[group.id] ? (
-                          <img
-                            src={`atlas-photo://${encodeFilePath(cover)}`}
-                            alt=""
-                            className="h-full w-full object-cover"
-                            loading="lazy"
-                            onError={() =>
-                              setFailedCovers((previous) => ({
-                                ...previous,
-                                [group.id]: true,
-                              }))
+                      {coverPhoto ? (
+                        <div className="people-avatar-photo">
+                          <PhotoCard
+                            key={coverPhoto.path}
+                            photo={coverPhoto}
+                            ariaLabel={`View ${name}'s ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`}
+                            onClick={() =>
+                              navigate(
+                                `/people/${encodeURIComponent(group.id)}`
+                              )
                             }
                           />
-                        ) : (
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`View ${name}'s ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`}
+                          onClick={() =>
+                            navigate(`/people/${encodeURIComponent(group.id)}`)
+                          }
+                          className="people-avatar-photo people-avatar-photo-empty focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                        >
                           <div className="flex h-full w-full items-center justify-center text-[var(--text-tertiary)]">
                             <UsersRound
                               className="h-8 w-8"
                               aria-hidden="true"
                             />
                           </div>
-                        )}
-                      </button>
+                        </button>
+                      )}
                       {viewMode === 'grid' && editingPersonId !== group.id && (
                         <div className="absolute -bottom-2 left-1/2 z-10 -translate-x-1/2">
                           {renderPersonActions(group, true)}

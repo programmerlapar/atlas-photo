@@ -43,6 +43,16 @@ class LRUCache<K, V> {
     this.map.set(key, { value, timestamp: Date.now() });
   }
 
+  delete(key: K, expectedValue?: V): void {
+    const entry = this.map.get(key);
+    if (
+      !entry ||
+      (expectedValue !== undefined && entry.value !== expectedValue)
+    )
+      return;
+    this.map.delete(key);
+  }
+
   clear(): void {
     this.map.clear();
   }
@@ -67,6 +77,14 @@ export function getCachedThumbnail(filePath: string): string | undefined {
  */
 export function cacheThumbnail(filePath: string, thumbnailData: string): void {
   thumbnailCache.set(filePath, thumbnailData);
+}
+
+/** Evict a broken preview without deleting a newer replacement for that file. */
+export function evictCachedThumbnail(
+  filePath: string,
+  expectedThumbnail?: string
+): void {
+  thumbnailCache.delete(filePath, expectedThumbnail);
 }
 
 /**

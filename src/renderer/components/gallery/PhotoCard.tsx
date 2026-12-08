@@ -4,7 +4,11 @@ import { encodeFilePath } from '../../utils/photoId';
 import { isHeicFile } from '../../../shared/constants/fileTypes';
 import { generateThumbnail } from '../../services/api';
 import type { Photo } from '../../../shared/types/photo';
-import { cacheThumbnail, getCachedThumbnail } from '../../cache/thumbCache';
+import {
+  cacheThumbnail,
+  evictCachedThumbnail,
+  getCachedThumbnail,
+} from '../../cache/thumbCache';
 
 // The grid only ever shows the small cached thumbnail. The full-resolution
 // original is loaded lazily and exclusively in DetailView, so the grid keeps a
@@ -17,6 +21,7 @@ export interface PhotoCardProps {
   isSelected?: boolean;
   selectionMode?: boolean;
   onToggleSelect?: (photo: Photo) => void;
+  ariaLabel?: string;
 }
 
 /**
@@ -30,6 +35,7 @@ const PhotoCard = ({
   isSelected = false,
   selectionMode = false,
   onToggleSelect,
+  ariaLabel,
 }: PhotoCardProps) => {
   // Check if this is a HEIC file
   // HEIC files are converted to JPEG thumbnails, so they should load normally
@@ -43,6 +49,8 @@ const PhotoCard = ({
   const [isThumbnailVisible, setIsThumbnailVisible] = useState(false);
   const [isGeneratingThumbnail, setIsGeneratingThumbnail] = useState(false);
   const generatingRef = useRef(false);
+  const failedThumbnailPathsRef = useRef(new Set<string>());
+  const retryAttemptedRef = useRef(false);
 
   // For HEIC files without thumbnails, start with error state
   // For HEIC files with thumbnails, try to load normally (they're JPEGs)
@@ -70,7 +78,12 @@ const PhotoCard = ({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [thumbnailPath]);
+  }, [isThumbnailVisible, thumbnailPath]);
+
+  useEffect(() => {
+    failedThumbnailPathsRef.current.clear();
+    retryAttemptedRef.current = false;
+  }, [photo.path]);
 
   // Lazy thumbnail generation - only after the card becomes visible.
   useEffect(() => {
@@ -85,6 +98,7 @@ const PhotoCard = ({
         setThumbnailPath(cachedThumbnail);
         setImageLoading(true);
         setImageError(false);
+        setIsGeneratingThumbnail(false);
         generatingRef.current = false;
         return;
       }
@@ -97,6 +111,7 @@ const PhotoCard = ({
             setThumbnailPath(path);
             setImageLoading(true);
             setImageError(false);
+            setIsGeneratingThumbnail(false);
           } else {
             setImageError(true);
             setIsGeneratingThumbnail(false);
@@ -113,11 +128,15 @@ const PhotoCard = ({
           generatingRef.current = false;
         });
     }
-  }, [isThumbnailVisible, photo.path, thumbnailPath]);
+  }, [isThumbnailVisible, photo.filename, photo.path, thumbnailPath]);
 
   // Update thumbnail path when photo prop changes
   useEffect(() => {
-    if (photo.thumbnailPath && photo.thumbnailPath !== thumbnailPath) {
+    if (
+      photo.thumbnailPath &&
+      photo.thumbnailPath !== thumbnailPath &&
+      !failedThumbnailPathsRef.current.has(photo.thumbnailPath)
+    ) {
       cacheThumbnail(photo.path, photo.thumbnailPath);
       setThumbnailPath(photo.thumbnailPath);
       setIsGeneratingThumbnail(false);
@@ -157,6 +176,7 @@ const PhotoCard = ({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       role="button"
+      aria-label={ariaLabel}
       tabIndex={0}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -168,7 +188,7 @@ const PhotoCard = ({
       <div className="photo-tile-media">
         {!imageError && thumbnailPath ? (
           <img
-             src={`atlas-photo://${encodeFilePath(thumbnailPath)}`}
+            src={`atlas-photo://${encodeFilePath(thumbnailPath)}`}
             alt={photo.filename}
             className={`w-full h-full object-cover transition-opacity duration-200 ${
               imageLoading ? 'opacity-0' : 'opacity-100'
@@ -184,7 +204,29 @@ const PhotoCard = ({
               setIsGeneratingThumbnail(false);
             }}
             onError={(e) => {
-               const src = `atlas-photo://${encodeFilePath(thumbnailPath)}`;
+              const src = `atlas-photo://${encodeFilePath(thumbnailPath)}`;
+              if (thumbnailPath) {
+                failedThumbnailPathsRef.current.add(thumbnailPath);
+                evictCachedThumbnail(photo.path, thumbnailPath);
+              }
+              if (thumbnailPath && !retryAttemptedRef.current) {
+                retryAttemptedRef.current = true;
+                generatingRef.current = false;
+                setImageError(false);
+                if (
+                  photo.thumbnailPath &&
+                  photo.thumbnailPath !== thumbnailPath &&
+                  !failedThumbnailPathsRef.current.has(photo.thumbnailPath)
+                ) {
+                  setThumbnailPath(photo.thumbnailPath);
+                  setImageLoading(true);
+                  setIsGeneratingThumbnail(false);
+                } else {
+                  setThumbnailPath(undefined);
+                  setIsThumbnailVisible(true);
+                }
+                return;
+              }
               if (isHeic && !thumbnailPath) {
                 console.warn(
                   `[PhotoCard] HEIC file without thumbnail: ${photo.filename}`,
@@ -208,6 +250,7 @@ const PhotoCard = ({
               }
               setImageError(true);
               setImageLoading(false);
+              setIsGeneratingThumbnail(false);
             }}
           />
         ) : (
