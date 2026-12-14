@@ -1,5 +1,5 @@
 import logoImg from '../../assets/logo.png';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useMotionNavigate } from '../../hooks/useMotionNavigate';
 import { useFilterStore, type GroupOption } from '../../stores/filterStore';
@@ -38,6 +38,7 @@ const AppSidebar = () => {
   } = usePhotoStore();
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAlbumsExpanded, setIsAlbumsExpanded] = useState(true);
+  const albumScanRequest = useRef(0);
   const [albumPaths, setAlbumPaths] = useState<string[]>(() => {
     try {
       const cached = localStorage.getItem('photomap-sidebar-albums');
@@ -84,6 +85,9 @@ const AppSidebar = () => {
   }, [location.pathname]);
 
   const handleAlbumSelect = async (path: string) => {
+    const requestId = ++albumScanRequest.current;
+    const isCurrentRequest = () => requestId === albumScanRequest.current;
+
     navigate('/gallery');
     setLoading(true);
     setError(null);
@@ -92,18 +96,26 @@ const AppSidebar = () => {
     setLoadingProgress({ stage: 'scanning', current: 0, total: 0 });
     try {
       const result = await scanDirectory(path);
-      if (result.error) setError(result.error);
-      else {
-        setPhotos(result.photos);
-        setAlbumPaths((prev) =>
-          prev.includes(path) ? prev : [path, ...prev]
-        );
+      if (isCurrentRequest()) {
+        if (result.error) setError(result.error);
+        else {
+          setPhotos(result.photos);
+          setAlbumPaths((prev) =>
+            prev.includes(path) ? prev : [path, ...prev]
+          );
+        }
       }
     } catch (error) {
-      setError(error instanceof Error ? error.message : 'Unable to load album');
+      if (isCurrentRequest()) {
+        setError(
+          error instanceof Error ? error.message : 'Unable to load album'
+        );
+      }
     } finally {
-      setLoading(false);
-      setLoadingProgress(null);
+      if (isCurrentRequest()) {
+        setLoading(false);
+        setLoadingProgress(null);
+      }
     }
   };
 
@@ -196,24 +208,25 @@ const AppSidebar = () => {
                   return nameA.localeCompare(nameB);
                 })
                 .map((path) => {
-                const name = path.split(/[/\\]/).filter(Boolean).pop() || path;
-                const isCurrentAlbum =
-                  location.pathname === '/gallery' &&
-                  !isAllPhotos &&
-                  currentDirectory === path;
-                return (
-                  <button
-                    key={path}
-                    onClick={() => void handleAlbumSelect(path)}
-                    className={`desktop-sidebar-tree-item ${isCurrentAlbum ? 'desktop-sidebar-tree-item-active' : ''}`}
-                    aria-current={isCurrentAlbum ? 'page' : undefined}
-                    title={path}
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    <span>{name}</span>
-                  </button>
-                );
-              })}
+                  const name =
+                    path.split(/[/\\]/).filter(Boolean).pop() || path;
+                  const isCurrentAlbum =
+                    location.pathname === '/gallery' &&
+                    !isAllPhotos &&
+                    currentDirectory === path;
+                  return (
+                    <button
+                      key={path}
+                      onClick={() => void handleAlbumSelect(path)}
+                      className={`desktop-sidebar-tree-item ${isCurrentAlbum ? 'desktop-sidebar-tree-item-active' : ''}`}
+                      aria-current={isCurrentAlbum ? 'page' : undefined}
+                      title={path}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>{name}</span>
+                    </button>
+                  );
+                })}
             </div>
           )}
         </div>
