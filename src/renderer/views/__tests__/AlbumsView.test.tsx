@@ -5,6 +5,7 @@ import AlbumsView from '../AlbumsView';
 import { encodeFilePath } from '../../utils/photoId';
 
 const albumPath = '/photos/vacation';
+const unreadableAlbumPath = '/photos/unreadable';
 
 const coverSrc = (filePath: string) =>
   `atlas-photo://${encodeFilePath(filePath)}`;
@@ -65,5 +66,31 @@ describe('AlbumsView – custom album cover selection', () => {
 
     const img = await screen.findByAltText('vacation');
     expect(img.getAttribute('src')).toBe(coverSrc('/cache/first-thumb.jpg'));
+  });
+
+  it('keeps readable albums visible when another recent directory cannot be loaded', async () => {
+    window.electronAPI.getRecentDirectories = vi.fn(
+      async (): Promise<string[]> => [unreadableAlbumPath, albumPath]
+    );
+    window.electronAPI.getAlbumInfo = vi.fn(async (path: string) => {
+      if (path === unreadableAlbumPath) {
+        throw new Error('Directory is no longer readable');
+      }
+
+      return {
+        photoCount: 3,
+        firstPhotoPath: `${albumPath}/first.jpg`,
+        thumbnailPath: '/cache/first-thumb.jpg',
+      };
+    });
+    window.electronAPI.getAlbumCover = vi.fn(async () => ({
+      photoPath: null,
+      thumbnailPath: null,
+    }));
+
+    renderAlbums();
+
+    expect(await screen.findByAltText('vacation')).toBeTruthy();
+    expect(screen.queryByText('No Albums Yet')).toBeNull();
   });
 });

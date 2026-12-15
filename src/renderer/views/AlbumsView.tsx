@@ -115,28 +115,35 @@ const AlbumsView = () => {
       const recentDirs = await window.electronAPI.getRecentDirectories();
 
       // Convert directories to albums with info
-      const albumsData: Album[] = await Promise.all(
-        recentDirs.map(async (path: string) => {
-          const folderName = path.split(/[/\\]/).filter(Boolean).pop();
-          const name = folderName?.trim() || 'Untitled Collection';
+      const albumsData = (
+        await Promise.all(
+          recentDirs.map(async (path: string): Promise<Album | null> => {
+            try {
+              const folderName = path.split(/[/\\]/).filter(Boolean).pop();
+              const name = folderName?.trim() || 'Untitled Collection';
 
-          const [customCover, albumInfo] = await Promise.all([
-            getAlbumCover(path),
-            getAlbumInfo(path),
-          ]);
+              const [customCover, albumInfo] = await Promise.all([
+                getAlbumCover(path),
+                getAlbumInfo(path),
+              ]);
 
-          return {
-            path,
-            name,
-            photoCount: albumInfo.photoCount,
-            thumbnailPath:
-              customCover.thumbnailPath ??
-              customCover.photoPath ??
-              albumInfo.thumbnailPath ??
-              undefined,
-          };
-        })
-      );
+              return {
+                path,
+                name,
+                photoCount: albumInfo.photoCount,
+                thumbnailPath:
+                  customCover.thumbnailPath ??
+                  customCover.photoPath ??
+                  albumInfo.thumbnailPath ??
+                  undefined,
+              };
+            } catch (error) {
+              console.error(`Error loading album "${path}":`, error);
+              return null;
+            }
+          })
+        )
+      ).filter((album): album is Album => album !== null);
 
       setAlbums(albumsData);
     } catch (error) {
