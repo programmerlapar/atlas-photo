@@ -14,6 +14,7 @@ import type { Photo } from '../../../shared/types/photo';
 import PhotoMarker from './PhotoMarker';
 import { generateThumbnail } from '../../services/api';
 import { getCachedThumbnail, cacheThumbnail } from '../../cache/thumbCache';
+import { sortPhotosNewestFirst } from '../../utils/clustering';
 
 /**
  * Tile provider configuration
@@ -97,11 +98,6 @@ type InternalPhotoCluster = NearbyPhotoCluster & {
   y: number;
 };
 
-const getPhotoTimestamp = (photo: Photo): number => {
-  const date = photo.metadata?.date ? new Date(photo.metadata.date).getTime() : 0;
-  return Number.isFinite(date) ? date : 0;
-};
-
 /**
  * Groups photos by their screen-space distance. The threshold remains stable
  * in pixels, so a cluster automatically separates as the user zooms in.
@@ -159,7 +155,7 @@ const ClusteredPhotoMarkers = ({
     const threshold = zoom <= 5 ? 112 : zoom >= 14 ? 96 : 104;
     const cells = new Map<string, InternalPhotoCluster[]>();
     const clustersById = new Map<string, InternalPhotoCluster>();
-    const sortedPhotos = [...photos].sort((left, right) => getPhotoTimestamp(right) - getPhotoTimestamp(left));
+    const sortedPhotos = sortPhotosNewestFirst(photos);
 
     for (const photo of sortedPhotos) {
       const location = photo.metadata!.location!;
