@@ -2,8 +2,6 @@ import logoImg from '../../assets/logo.png';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useMotionNavigate } from '../../hooks/useMotionNavigate';
-import { useFilterStore, type GroupOption } from '../../stores/filterStore';
-import { useThemeStore } from '../../stores/themeStore';
 import { usePhotoStore } from '../../stores/photoStore';
 import {
   RECENT_DIRECTORIES_CHANGED_EVENT,
@@ -15,10 +13,7 @@ import {
   FolderOpen,
   House,
   Images,
-  Moon,
   Settings2,
-  SlidersHorizontal,
-  Sun,
   UsersRound,
 } from 'lucide-react';
 
@@ -26,8 +21,6 @@ import {
 const AppSidebar = () => {
   const navigate = useMotionNavigate();
   const location = useLocation();
-  const { theme, toggleTheme } = useThemeStore();
-  const { groupBy, setGroupBy } = useFilterStore();
   const {
     currentDirectory,
     setPhotos,
@@ -36,7 +29,6 @@ const AppSidebar = () => {
     setLoadingProgress,
     setError,
   } = usePhotoStore();
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAlbumsExpanded, setIsAlbumsExpanded] = useState(true);
   const albumScanRequest = useRef(0);
   const [albumPaths, setAlbumPaths] = useState<string[]>(() => {
@@ -122,6 +114,12 @@ const AppSidebar = () => {
   const handleAlbumsHome = () => {
     setIsAlbumsExpanded(true);
     navigate('/albums');
+  };
+
+  const handleSettings = () => {
+    navigate('/settings', {
+      state: { from: `${location.pathname}${location.search}` },
+    });
   };
 
   return (
@@ -233,55 +231,10 @@ const AppSidebar = () => {
       </nav>
 
       <div className="desktop-sidebar-footer relative">
-        {isSettingsOpen && (
-          <div className="desktop-sidebar-settings-panel">
-            <div className="mb-3 flex items-center justify-between px-1">
-              <span className="text-sm font-semibold text-[var(--text-primary)]">
-                Settings
-              </span>
-              <button
-                onClick={() => setIsSettingsOpen(false)}
-                className="text-xs text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-              >
-                Done
-              </button>
-            </div>
-            <label className="flex cursor-pointer items-center justify-between rounded-xl px-2 py-2 hover:bg-[var(--glass-bg-1)]">
-              <span className="flex items-center gap-2 text-sm text-[var(--text-primary)]">
-                {theme === 'dark' ? (
-                  <Moon className="h-4 w-4" />
-                ) : (
-                  <Sun className="h-4 w-4" />
-                )}
-                Dark appearance
-              </span>
-              <input
-                type="checkbox"
-                checked={theme === 'dark'}
-                onChange={toggleTheme}
-                className="accent-primary"
-              />
-            </label>
-            <label className="mt-1 flex items-center gap-2 px-2 py-2 text-sm text-[var(--text-primary)]">
-              <SlidersHorizontal className="h-4 w-4" />
-              <span className="flex-1">Group by</span>
-              <select
-                value={groupBy}
-                onChange={(event) =>
-                  setGroupBy(event.target.value as GroupOption)
-                }
-                className="rounded-lg border border-[var(--border-default)] bg-[var(--glass-bg-1)] px-2 py-1 text-xs text-[var(--text-primary)]"
-              >
-                <option value="date">Date</option>
-                <option value="location">Location</option>
-                <option value="none">None</option>
-              </select>
-            </label>
-          </div>
-        )}
         <button
-          onClick={() => setIsSettingsOpen((open) => !open)}
+          onClick={handleSettings}
           className="desktop-sidebar-item w-full"
+          aria-current={location.pathname === '/settings' ? 'page' : undefined}
         >
           <Settings2 className="h-4 w-4" />
           <span>Settings</span>
