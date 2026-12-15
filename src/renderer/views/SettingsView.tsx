@@ -1,5 +1,6 @@
 import { ArrowLeft, FolderOpen, Grid, Moon, Sun, Grid3x3 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { usePhotos } from '../hooks/usePhotos';
 import { useMotionNavigate } from '../hooks/useMotionNavigate';
 import {
@@ -18,12 +19,22 @@ import RecentDirectories from '../components/layout/RecentDirectories';
  */
 const SettingsView = () => {
   const navigate = useMotionNavigate();
+  const location = useLocation();
   const { currentDirectory, handleScanDirectory } = usePhotos();
   const { groupBy, sortBy, sortOrder, setGroupBy, setSortBy, setSortOrder } =
     useFilterStore();
   const { theme, toggleTheme } = useThemeStore();
   const { albumGridSize, setAlbumGridSize } = usePreferencesStore();
   const isDarkMode = theme === 'dark';
+  const returnPath =
+    typeof location.state === 'object' &&
+    location.state !== null &&
+    'from' in location.state &&
+    typeof location.state.from === 'string' &&
+    location.state.from.startsWith('/') &&
+    location.state.from !== '/settings'
+      ? location.state.from
+      : '/gallery';
   const [faceGroupingEnabled, setFaceGroupingEnabled] = useState(true);
   const [facePreferenceLoading, setFacePreferenceLoading] = useState(true);
   const [facePreferenceError, setFacePreferenceError] = useState<string | null>(
@@ -102,7 +113,7 @@ const SettingsView = () => {
         <div className="flex items-center justify-between p-4 border-b border-[var(--border-default)]">
           <div className="flex items-center gap-4">
             <button
-              onClick={() => navigate('/gallery')}
+              onClick={() => navigate(returnPath)}
               className="p-2 rounded hover:bg-[var(--glass-bg-1)] transition-smooth"
               aria-label="Back to gallery"
             >

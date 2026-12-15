@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import AppSidebar from '../AppSidebar';
 import { removeRecentDirectory } from '../../../services/api';
 import { usePhotoStore } from '../../../stores/photoStore';
@@ -28,6 +28,16 @@ const createPhoto = (path: string): Photo => ({
 });
 
 describe('AppSidebar', () => {
+  const LocationProbe = () => {
+    const location = useLocation();
+    return (
+      <output data-testid="location">
+        {location.pathname}
+        {location.search}
+      </output>
+    );
+  };
+
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
@@ -66,6 +76,20 @@ describe('AppSidebar', () => {
           .getAttribute('aria-current')
       ).toBe('page')
     );
+  });
+
+  it('opens the full settings surface while preserving the active collection route', async () => {
+    window.electronAPI.getRecentDirectories = vi.fn(async () => []);
+    render(
+      <MemoryRouter initialEntries={['/gallery?view=all']}>
+        <AppSidebar />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings');
   });
 
   it('removes an album immediately after it is removed from collections', async () => {
