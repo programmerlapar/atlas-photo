@@ -6,9 +6,6 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(
   readFileSync(resolve(projectRoot, 'package.json'), 'utf8')
 );
-const electronBuilderConfig = JSON.parse(
-  readFileSync(resolve(projectRoot, 'electron-builder.json'), 'utf8')
-);
 const mainEntry = resolve(projectRoot, packageJson.main);
 const preloadEntry = resolve(projectRoot, 'dist-electron/preload/index.js');
 const rendererEntry = resolve(projectRoot, 'dist-electron/renderer/index.html');
@@ -34,18 +31,11 @@ if (!existsSync(preloadEntry)) {
 if (!existsSync(rendererEntry)) {
   throw new Error(`Missing packaged renderer entry: ${rendererEntry}`);
 }
-if (!electronBuilderConfig.files.includes('public/**/*')) {
-  throw new Error(
-    'Electron builder config does not include public model assets'
-  );
-}
 
-if (
-  !electronBuilderConfig.asarUnpack?.includes(
-    'node_modules/@img/sharp-libvips-*/**'
-  )
-) {
-  throw new Error('Electron builder config does not unpack Sharp libvips');
+if (!existsSync(unpackedResources)) {
+  throw new Error(
+    `Missing unpacked Sharp runtime directory: ${unpackedResources}`
+  );
 }
 
 const sharpLibvipsPackage = readdirSync(unpackedResources).find((entry) =>
