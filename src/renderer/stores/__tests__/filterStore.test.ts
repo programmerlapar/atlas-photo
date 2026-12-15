@@ -22,11 +22,11 @@ describe('filterStore date range filtering', () => {
     });
   });
 
-  it('includes photos taken later on the selected end date', () => {
-    useFilterStore.getState().setDateRange(null, new Date('2026-09-20'));
+  it('includes late selected-day photos but excludes early next-day photos', () => {
+    useFilterStore.getState().setDateRange(null, new Date(2026, 8, 20));
 
-    const selectedDayPhoto = photoTaken('2026-09-20T15:30:00.000Z');
-    const nextDayPhoto = photoTaken('2026-09-21T00:00:00.000Z');
+    const selectedDayPhoto = photoTaken('2026-09-20T23:59:59.999');
+    const nextDayPhoto = photoTaken('2026-09-21T00:00:00');
 
     expect(
       useFilterStore.getState().applyFilters([selectedDayPhoto, nextDayPhoto])
