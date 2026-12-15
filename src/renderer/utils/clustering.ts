@@ -6,6 +6,44 @@ export interface Cluster {
   count: number;
 }
 
+/** Returns a finite capture timestamp, or null when the date is unavailable. */
+export const getPhotoTimestamp = (photo: Photo): number | null => {
+  const date = photo.metadata?.date;
+  if (!date) return null;
+
+  const timestamp = new Date(date).getTime();
+  return Number.isFinite(timestamp) ? timestamp : null;
+};
+
+const compareText = (left: string, right: string): number => {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+};
+
+/**
+ * Orders photos newest first. Photos without a valid capture date are last,
+ * and unavailable dates use stable photo identity ordering. The input is not
+ * mutated so every map-facing boundary can enforce the same contract.
+ */
+export const sortPhotosNewestFirst = (photos: Photo[]): Photo[] =>
+  [...photos].sort((left, right) => {
+    const leftTimestamp = getPhotoTimestamp(left);
+    const rightTimestamp = getPhotoTimestamp(right);
+
+    if (
+      leftTimestamp !== null &&
+      rightTimestamp !== null &&
+      leftTimestamp !== rightTimestamp
+    ) {
+      return rightTimestamp - leftTimestamp;
+    }
+    if (leftTimestamp !== null) return -1;
+    if (rightTimestamp !== null) return 1;
+
+    return compareText(left.id, right.id) || compareText(left.path, right.path);
+  });
+
 /**
  * Simple location clustering algorithm
  * Groups photos that are within a specified distance of each other
@@ -14,7 +52,7 @@ export const clusterPhotos = (
   photos: Photo[],
   maxDistance: number = 0.01
 ): Cluster[] => {
-  const photosWithLocation = photos.filter(
+  const photosWithLocation = sortPhotosNewestFirst(photos).filter(
     (photo) => photo.metadata?.location !== undefined
   );
 

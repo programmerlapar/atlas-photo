@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ImageOff, X } from 'lucide-react';
 import { encodeFilePath } from '../../utils/photoId';
+import { getPhotoTimestamp, sortPhotosNewestFirst } from '../../utils/clustering';
 import { generateThumbnail } from '../../services/api';
 import type { Photo } from '../../../shared/types/photo';
 
@@ -13,6 +14,7 @@ export interface PhotoClusterSheetProps {
 /** Browses the actual photos represented by a grouped map marker. */
 const PhotoClusterSheet = ({ photos, onClose, onPhotoSelect }: PhotoClusterSheetProps) => {
   const [generatedPaths, setGeneratedPaths] = useState<Record<string, string>>({});
+  const orderedPhotos = useMemo(() => sortPhotosNewestFirst(photos), [photos]);
 
   useEffect(() => {
     let cancelled = false;
@@ -20,7 +22,7 @@ const PhotoClusterSheet = ({ photos, onClose, onPhotoSelect }: PhotoClusterSheet
     // Make the immediately visible sheet cells jump ahead of idle work. The
     // rest continue through the shared background queue as the user browses.
     void Promise.all(
-      photos.slice(0, 12).filter((photo) => !photo.thumbnailPath).map(async (photo) => {
+      orderedPhotos.slice(0, 12).filter((photo) => !photo.thumbnailPath).map(async (photo) => {
         const thumbnailPath = await generateThumbnail(photo.path, 'visible');
         if (!cancelled && thumbnailPath) {
           setGeneratedPaths((current) => ({ ...current, [photo.path]: thumbnailPath }));
@@ -30,7 +32,7 @@ const PhotoClusterSheet = ({ photos, onClose, onPhotoSelect }: PhotoClusterSheet
     return () => {
       cancelled = true;
     };
-  }, [photos]);
+  }, [orderedPhotos]);
 
   return (
   <div className="absolute inset-0 z-[2000]" role="dialog" aria-modal="true" aria-label="Photos in this map area">
@@ -57,7 +59,7 @@ const PhotoClusterSheet = ({ photos, onClose, onPhotoSelect }: PhotoClusterSheet
         </button>
       </div>
       <div className="grid max-h-[calc(68vh-106px)] grid-cols-3 gap-3 overflow-y-auto p-4 sm:grid-cols-4 md:grid-cols-5">
-        {photos.map((photo, index) => {
+        {orderedPhotos.map((photo, index) => {
           const thumbnailPath = photo.thumbnailPath || generatedPaths[photo.path];
           return (
             <button
@@ -79,7 +81,7 @@ const PhotoClusterSheet = ({ photos, onClose, onPhotoSelect }: PhotoClusterSheet
                 }}
               />
             )}
-            {index === 0 && (
+            {index === 0 && getPhotoTimestamp(photo) !== null && (
               <span className="absolute left-2 top-2 rounded-full bg-[var(--color-primary-mid)]/90 px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
                 Latest
               </span>
