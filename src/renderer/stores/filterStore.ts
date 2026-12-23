@@ -142,11 +142,14 @@ export const useFilterStore = create<FilterState>((set, get) => {
 
       // Date range filter
       if (dateRange.start || dateRange.end) {
+        const endDate = dateRange.end ? new Date(dateRange.end) : null;
+        if (endDate) endDate.setDate(endDate.getDate() + 1);
+
         filtered = filtered.filter((photo) => {
           if (!photo.metadata?.date) return false;
           const photoDate = new Date(photo.metadata.date);
           if (dateRange.start && photoDate < dateRange.start) return false;
-          if (dateRange.end && photoDate > dateRange.end) return false;
+          if (endDate && photoDate >= endDate) return false;
           return true;
         });
       }

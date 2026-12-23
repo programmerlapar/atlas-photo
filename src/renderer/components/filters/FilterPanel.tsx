@@ -7,6 +7,22 @@ export interface FilterPanelProps {
   onClose: () => void;
 }
 
+const parseDateInput = (value: string): Date | null => {
+  if (!value) return null;
+
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day);
+};
+
+const formatDateInput = (date: Date | null): string => {
+  if (!date) return '';
+
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 /**
  * Filter panel component for filtering and sorting photos
  * Uses Liquid Glass Card component for elevated surface
@@ -29,7 +45,7 @@ const FilterPanel = ({ onClose }: FilterPanelProps) => {
   } = useFilterStore();
 
   const handleDateRangeChange = (type: 'start' | 'end', value: string) => {
-    const date = value ? new Date(value) : null;
+    const date = parseDateInput(value);
     if (type === 'start') {
       setDateRange(date, dateRange.end);
     } else {
@@ -145,11 +161,7 @@ const FilterPanel = ({ onClose }: FilterPanelProps) => {
               </label>
               <input
                 type="date"
-                value={
-                  dateRange.start
-                    ? dateRange.start.toISOString().split('T')[0]
-                    : ''
-                }
+                value={formatDateInput(dateRange.start)}
                 onChange={(e) => handleDateRangeChange('start', e.target.value)}
                 className="w-full px-3 py-2 bg-[var(--glass-bg-1)] border border-[var(--border-default)] rounded-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-primary"
               />
@@ -160,9 +172,7 @@ const FilterPanel = ({ onClose }: FilterPanelProps) => {
               </label>
               <input
                 type="date"
-                value={
-                  dateRange.end ? dateRange.end.toISOString().split('T')[0] : ''
-                }
+                value={formatDateInput(dateRange.end)}
                 onChange={(e) => handleDateRangeChange('end', e.target.value)}
                 className="w-full px-3 py-2 bg-[var(--glass-bg-1)] border border-[var(--border-default)] rounded-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-primary"
               />
