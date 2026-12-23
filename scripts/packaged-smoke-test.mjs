@@ -72,7 +72,7 @@ for (const filename of faceModelFiles) {
 
 const mainBundle = readFileSync(mainEntry, 'utf8');
 const preloadReference = mainBundle.match(
-  /const preloadPath = path\.join\(__dirname,\s*["']([^"']+)["']\)/
+  /(?:const|let|var) preloadPath = (?:path\.join\(|\(0, path\.join\)\()__dirname,\s*["']([^"']+)["']\)/
 );
 
 if (!preloadReference) {
