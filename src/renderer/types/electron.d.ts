@@ -4,6 +4,7 @@ import type {
   FaceScanMode,
   FaceScanFailure,
   FaceScanQueue,
+  PersonDetails,
   PersonGroup,
 } from '../../shared/types/people';
 
@@ -23,6 +24,12 @@ export interface ElectronAPI {
   getFaceGroupingEnabled: () => Promise<boolean>;
   setFaceGroupingEnabled: (enabled: boolean) => Promise<boolean>;
   getPeopleGroups: () => Promise<PersonGroup[]>;
+  getPersonDetails: (personId: string) => Promise<PersonDetails>;
+  getPersonFaceCrop: (
+    personId: string,
+    photoPath: string,
+    box: [number, number, number, number]
+  ) => Promise<string | null>;
   getFaceScanQueue: (mode?: FaceScanMode) => Promise<FaceScanQueue>;
   saveDetectedFaces: (
     photoPath: string,
@@ -35,7 +42,19 @@ export interface ElectronAPI {
     failure?: FaceScanFailure
   ) => Promise<void>;
   renamePerson: (personId: string, name: string) => Promise<PersonGroup[]>;
+  setPersonFavorite: (
+    personId: string,
+    favorite: boolean
+  ) => Promise<PersonGroup[]>;
+  setPersonReviewStatus: (
+    personId: string,
+    reviewStatus: 'reviewed' | 'unreviewed'
+  ) => Promise<PersonGroup[]>;
   mergePeople: (
+    sourcePersonId: string,
+    targetPersonId: string
+  ) => Promise<PersonGroup[]>;
+  confirmPersonMatch: (
     sourcePersonId: string,
     targetPersonId: string
   ) => Promise<PersonGroup[]>;

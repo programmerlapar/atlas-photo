@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   CheckCircle2,
   Grid2X2,
+  Heart,
   List,
   Pencil,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   UsersRound,
   X,
@@ -532,6 +534,18 @@ const PeopleView = () => {
         <p className="mt-2 text-sm text-[var(--text-secondary)]">
           {photoCount} {photoCount === 1 ? 'photo' : 'photos'}
         </p>
+        <div className="mt-2 flex items-center justify-center gap-2 text-xs text-[var(--text-tertiary)]">
+          {group.favorite && (
+            <span className="inline-flex items-center gap-1" title="Favorite">
+              <Heart className="h-3.5 w-3.5 fill-current text-[var(--color-primary)]" aria-hidden="true" />
+              Favorite
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1" title={group.reviewStatus === 'reviewed' ? 'Reviewed' : 'Needs review'}>
+            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            {group.reviewStatus === 'reviewed' ? 'Reviewed' : 'Needs review'}
+          </span>
+        </div>
       </div>
     );
   };

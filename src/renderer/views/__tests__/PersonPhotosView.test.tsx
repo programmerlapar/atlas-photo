@@ -297,4 +297,129 @@ describe('PersonPhotosView', () => {
       await screen.findByText('Person thumbnail updated.')
     ).toBeInTheDocument();
   });
+
+  it('shows explicit review signals, face evidence, possible matches, and stored membership', async () => {
+    const user = userEvent.setup();
+    const person = {
+      id: 'person-1',
+      name: 'Alex',
+      photoPaths: ['/library/alex.jpg', '/library/missing.jpg'],
+      faceCount: 2,
+      favorite: false,
+      reviewStatus: 'unreviewed' as const,
+    };
+    const target = {
+      id: 'person-2',
+      name: 'Sam',
+      photoPaths: ['/library/sam.jpg'],
+      faceCount: 1,
+      favorite: false,
+      reviewStatus: 'unreviewed' as const,
+    };
+    const favoritedPerson = {
+      ...person,
+      favorite: true,
+    };
+    const reviewedPerson = {
+      ...favoritedPerson,
+      reviewStatus: 'reviewed' as const,
+    };
+    window.electronAPI.getPeopleGroups = vi.fn(async () => [person, target]);
+    window.electronAPI.getPersonDetails = vi.fn(async () => ({
+      group: person,
+      faces: [
+        {
+          photoPath: '/library/alex.jpg',
+          box: [0.1, 0.1, 0.2, 0.2] as [number, number, number, number],
+          matchConfidence: null,
+          confidenceLabel: 'not-scored' as const,
+          matchExplanation: 'This face has not been matched to another face.',
+          seenAt: '2026-12-24T12:00:00.000Z',
+        },
+      ],
+      photoMembership: [
+        {
+          photoPath: '/library/alex.jpg',
+          photoId: 'alex-photo',
+          filename: 'alex.jpg',
+          albumPath: '/library',
+          available: true,
+        },
+        {
+          photoPath: '/library/missing.jpg',
+          filename: 'missing.jpg',
+          albumPath: '/library',
+          available: false,
+        },
+      ],
+      lastSeen: [
+        { photoPath: '/library/alex.jpg', seenAt: '2026-12-24T12:00:00.000Z' },
+      ],
+      possibleMatches: [
+        {
+          personId: 'person-2',
+          name: 'Sam',
+          faceCount: 1,
+          confidence: 0.68,
+          explanation:
+            'Similar face descriptors suggest these people may be the same.',
+        },
+      ],
+    }));
+    window.electronAPI.getPersonFaceCrop = vi.fn(
+      async () => '/cache/alex-face.jpg'
+    );
+    window.electronAPI.setPersonFavorite = vi.fn(async () => [
+      favoritedPerson,
+      target,
+    ]);
+    window.electronAPI.setPersonReviewStatus = vi.fn(async () => [
+      reviewedPerson,
+      target,
+    ]);
+    window.electronAPI.confirmPersonMatch = vi.fn(async () => [target]);
+
+    render(<PersonPhotosView />);
+
+    expect(await screen.findByRole('heading', { name: 'Alex' })).toBeInTheDocument();
+    expect(
+      screen.getByText('1 unavailable from saved libraries')
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Info' }));
+    expect(
+      screen.getByRole('heading', { name: 'Face evidence' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Possible matches' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Last seen history' })
+    ).toBeInTheDocument();
+    expect(await screen.findByAltText('Face crop from alex.jpg')).toHaveAttribute(
+      'src',
+      expect.stringContaining('L2NhY2hlL2FsZXgtZmFjZS5qcGc')
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Favorite' }));
+    expect(window.electronAPI.setPersonFavorite).toHaveBeenCalledWith(
+      'person-1',
+      true
+    );
+    await user.click(screen.getByRole('button', { name: 'Mark reviewed' }));
+    expect(window.electronAPI.setPersonReviewStatus).toHaveBeenCalledWith(
+      'person-1',
+      'reviewed'
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Review match' }));
+    const prompt = await screen.findByRole('alertdialog');
+    expect(prompt).toHaveTextContent('Review possible match');
+    await user.click(
+      within(prompt).getByRole('button', { name: 'Confirm and merge' })
+    );
+    expect(window.electronAPI.confirmPersonMatch).toHaveBeenCalledWith(
+      'person-1',
+      'person-2'
+    );
+  });
 });

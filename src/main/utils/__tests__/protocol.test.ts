@@ -56,6 +56,16 @@ describe('isAllowedProtocolPath', () => {
     );
   });
 
+  it('allows files in the managed face crop cache when explicitly trusted', () => {
+    const library = mkdtempSync(join(tmpdir(), 'atlas-photo-library-'));
+    const faceCrops = mkdtempSync(join(tmpdir(), 'atlas-photo-face-crops-'));
+    temporaryDirectories.push(library, faceCrops);
+    const crop = join(faceCrops, 'face-crop.jpg');
+    writeFileSync(crop, 'crop');
+
+    expect(isAllowedProtocolPath(crop, [library], [faceCrops])).toBe(crop);
+  });
+
   it('continues to reject files elsewhere in user data', () => {
     const library = mkdtempSync(join(tmpdir(), 'atlas-photo-library-'));
     const userData = mkdtempSync(join(tmpdir(), 'atlas-photo-user-data-'));

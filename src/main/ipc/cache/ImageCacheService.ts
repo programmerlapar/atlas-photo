@@ -1,4 +1,8 @@
-import { generateThumbnail } from '../../services/thumbnailGenerator';
+import {
+  generateFaceCrop,
+  generateThumbnail,
+} from '../../services/thumbnailGenerator';
+import type { DetectedFace } from '../../../shared/types/people';
 
 /** Deduplicates concurrent thumbnail requests; generated files remain cached on disk. */
 export type ThumbnailPriority = 'visible' | 'prefetch';
@@ -11,6 +15,7 @@ export class ImageCacheService {
   // HEIC decoding is CPU and memory intensive. One conversion keeps the UI
   // responsive on modest machines; foreground requests always queue ahead.
   private readonly maxConcurrentRequests = 1;
+  private readonly inFlightFaceCrops = new Map<string, Promise<string | null>>();
 
   getThumbnail(
     filePath: string,
@@ -25,6 +30,22 @@ export class ImageCacheService {
       this.inFlight.delete(key)
     );
     this.inFlight.set(key, request);
+    return request;
+  }
+
+  getFaceCrop(
+    photoPath: string,
+    box: DetectedFace['box'],
+    size = 240
+  ): Promise<string | null> {
+    const key = `${photoPath}:${box.join(',')}:${size}`;
+    const existing = this.inFlightFaceCrops.get(key);
+    if (existing) return existing;
+    const request = this.enqueue(
+      () => generateFaceCrop(photoPath, box, size),
+      'visible'
+    ).finally(() => this.inFlightFaceCrops.delete(key));
+    this.inFlightFaceCrops.set(key, request);
     return request;
   }
 
@@ -53,6 +74,7 @@ export class ImageCacheService {
   }
 
   private runNext(): void {
-    this.visibleRequests.shift()?.() ?? this.prefetchRequests.shift()?.();
+    const next = this.visibleRequests.shift() ?? this.prefetchRequests.shift();
+    if (next) next();
   }
 }

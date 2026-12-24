@@ -70,7 +70,7 @@ export const detectFaces = async (
   thumbnailBytes: Uint8Array
 ): Promise<DetectedFace[]> => {
   const image = await createImageBitmap(
-    new Blob([thumbnailBytes], { type: 'image/jpeg' })
+    new Blob([thumbnailBytes as unknown as BlobPart], { type: 'image/jpeg' })
   );
   try {
     const detector = await loadDetector();
