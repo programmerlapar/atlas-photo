@@ -1,6 +1,10 @@
 import { useState, useEffect } from 'react';
 import { FolderOpen, X, Clock } from 'lucide-react';
 import Tooltip from '../ui/Tooltip';
+import {
+  clearRecentDirectories,
+  removeRecentDirectory,
+} from '../../services/api';
 
 export interface RecentDirectoriesProps {
   onSelectDirectory: (path: string) => void;
@@ -38,7 +42,7 @@ const RecentDirectories = ({
   const handleRemoveDirectory = async (path: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const result = await window.electronAPI.removeRecentDirectory(path);
+      const result = await removeRecentDirectory(path);
       if (result.success) {
         setRecentDirs((prev) => prev.filter((dir) => dir !== path));
       }
@@ -49,7 +53,7 @@ const RecentDirectories = ({
 
   const handleClearAll = async () => {
     try {
-      const result = await window.electronAPI.clearRecentDirectories();
+      const result = await clearRecentDirectories();
       if (result.success) {
         setRecentDirs([]);
       }
@@ -138,4 +142,3 @@ const RecentDirectories = ({
 };
 
 export default RecentDirectories;
-

@@ -194,3 +194,17 @@ export const removeRecentDirectory = async (directoryPath: string) => {
 
   return result;
 };
+
+/** Clears all folders from PhotoMap Collections without touching their source files. */
+export const clearRecentDirectories = async () => {
+  if (!window.electronAPI) {
+    throw new Error('Electron API not available');
+  }
+
+  const result = await window.electronAPI.clearRecentDirectories();
+  if (result.success) {
+    window.dispatchEvent(new Event(RECENT_DIRECTORIES_CHANGED_EVENT));
+  }
+
+  return result;
+};
