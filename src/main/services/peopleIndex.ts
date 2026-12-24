@@ -276,6 +276,10 @@ export class PeopleIndex {
         ? { ...face, personId: targetPersonId }
         : face
     );
+    const sourceName = data.names[sourcePersonId]?.trim();
+    if (!data.names[targetPersonId]?.trim() && sourceName) {
+      data.names[targetPersonId] = sourceName;
+    }
     delete data.names[sourcePersonId];
     if (
       !data.coverPhotoPaths[targetPersonId] &&
