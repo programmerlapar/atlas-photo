@@ -38,6 +38,11 @@ describe('AppSidebar', () => {
     );
   };
 
+  const LocationStateProbe = () => {
+    const location = useLocation();
+    return <output data-testid="location-state">{location.state?.from}</output>;
+  };
+
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
@@ -90,6 +95,31 @@ describe('AppSidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
 
     expect(screen.getByTestId('location').textContent).toBe('/settings');
+  });
+
+  it('keeps the existing return route when Settings is already active', async () => {
+    window.electronAPI.getRecentDirectories = vi.fn(async () => []);
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: '/settings',
+            state: { from: '/gallery?view=all' },
+          },
+        ]}
+      >
+        <AppSidebar />
+        <LocationProbe />
+        <LocationStateProbe />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings');
+    expect(screen.getByTestId('location-state').textContent).toBe(
+      '/gallery?view=all'
+    );
   });
 
   it('removes an album immediately after it is removed from collections', async () => {

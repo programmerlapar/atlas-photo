@@ -117,6 +117,8 @@ const AppSidebar = () => {
   };
 
   const handleSettings = () => {
+    if (location.pathname === '/settings') return;
+
     navigate('/settings', {
       state: { from: `${location.pathname}${location.search}` },
     });
