@@ -2,7 +2,7 @@ import { ipcMain, BrowserWindow, shell, clipboard } from 'electron';
 import { dialog } from 'electron';
 import { existsSync } from 'fs';
 import { copyFile, readFile, unlink } from 'fs/promises';
-import { join, basename } from 'path';
+import { join, basename, dirname } from 'path';
 import { processPhotos } from '../services/photoProcessor';
 import { extractPhotoMetadata } from '../services/exifExtractor';
 import { FileWatcher } from '../services/fileWatcher';
@@ -13,7 +13,12 @@ import { PeopleIndex } from '../services/peopleIndex';
 import { addAllowedLibraryRoot } from '../utils/protocol';
 import { isApprovedLibraryPhotoPath } from '../utils/libraryPhotoPath';
 import type { Photo } from '../../shared/types/photo';
-import type { DetectedFace, FaceScanMode } from '../../shared/types/people';
+import type {
+  DetectedFace,
+  FaceScanMode,
+  PersonPhotoMembership,
+  PersonReviewStatus,
+} from '../../shared/types/people';
 
 // Store photo data in memory for current session
 let currentPhotos: Photo[] = [];
@@ -40,6 +45,35 @@ const getIndexedLibraryPhotos = async (): Promise<Photo[]> => {
   }
 
   return Array.from(uniquePhotos.values());
+};
+
+const getPersonPhotoMembership = async (
+  photoPaths: string[]
+): Promise<PersonPhotoMembership[]> => {
+  const photos = await getIndexedLibraryPhotos();
+  const byPath = new Map(photos.map((photo) => [photo.path, photo]));
+  const recentDirs = (await storage.get<string[]>('recentDirectories')) || [];
+  const getAlbumPath = (photoPath: string) => {
+    const normalizedPhoto = photoPath.replace(/\\/g, '/');
+    const matchingRoot = recentDirs
+      .map((root) => root.replace(/\\/g, '/').replace(/\/$/, ''))
+      .filter(
+        (root) =>
+          normalizedPhoto === root || normalizedPhoto.startsWith(`${root}/`)
+      )
+      .sort((left, right) => right.length - left.length)[0];
+    return matchingRoot ?? dirname(photoPath);
+  };
+  return photoPaths.map((photoPath) => {
+    const photo = byPath.get(photoPath);
+    return {
+      photoPath,
+      ...(photo ? { photoId: photo.id } : {}),
+      filename: photo?.filename ?? basename(photoPath),
+      albumPath: getAlbumPath(photoPath),
+      available: Boolean(photo),
+    };
+  });
 };
 
 const assertApprovedFaceScanPhoto = async (
@@ -358,6 +392,59 @@ export const setupIpcHandlers = () => {
     return peopleIndex.getGroups();
   });
 
+  ipcMain.handle('get-person-details', async (_event, personId: unknown) => {
+    if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+      throw new Error('Face grouping is disabled');
+    }
+    if (typeof personId !== 'string' || personId.length > 120) {
+      throw new Error('Invalid person group');
+    }
+    const group = (await peopleIndex.getGroups()).find(
+      (item) => item.id === personId
+    );
+    if (!group) throw new Error('Person group no longer exists');
+    return peopleIndex.getPersonDetails(
+      personId,
+      await getPersonPhotoMembership(group.photoPaths)
+    );
+  });
+
+  ipcMain.handle(
+    'get-person-face-crop',
+    (_event, personId: unknown, photoPath: unknown, box: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof personId !== 'string' ||
+          personId.length > 120 ||
+          typeof photoPath !== 'string' ||
+          photoPath.length > 32768 ||
+          !Array.isArray(box) ||
+          box.length !== 4 ||
+          box.some(
+            (value) =>
+              typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1
+          )
+        ) {
+          throw new Error('Invalid face crop request');
+        }
+        const details = await peopleIndex.getPersonDetails(personId);
+        const face = details.faces.find(
+          (item) =>
+            item.photoPath === photoPath &&
+            item.box.every((value, index) => value === box[index])
+        );
+        if (!face) throw new Error('Face is not part of this person group');
+        await assertApprovedFaceScanPhoto(
+          photoPath,
+          (await getIndexedLibraryPhotos()).find((photo) => photo.path === photoPath)?.id
+        );
+        return imageCache.getFaceCrop(photoPath, face.box);
+      })
+  );
+
   ipcMain.handle('get-photo-thumbnail-data', (_event, photoPath: unknown) =>
     withFaceDataLock(async () => {
       if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
@@ -488,6 +575,45 @@ export const setupIpcHandlers = () => {
   );
 
   ipcMain.handle(
+    'set-person-favorite',
+    (_event, personId: unknown, favorite: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof personId !== 'string' ||
+          personId.length > 120 ||
+          typeof favorite !== 'boolean'
+        ) {
+          throw new Error('Invalid person favorite');
+        }
+        return peopleIndex.setPersonFavorite(personId, favorite);
+      })
+  );
+
+  ipcMain.handle(
+    'set-person-review-status',
+    (_event, personId: unknown, reviewStatus: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof personId !== 'string' ||
+          personId.length > 120 ||
+          (reviewStatus !== 'reviewed' && reviewStatus !== 'unreviewed')
+        ) {
+          throw new Error('Invalid person review status');
+        }
+        return peopleIndex.setPersonReviewStatus(
+          personId,
+          reviewStatus as PersonReviewStatus
+        );
+      })
+  );
+
+  ipcMain.handle(
     'merge-people',
     (_event, sourcePersonId: unknown, targetPersonId: unknown) =>
       withFaceDataLock(async () => {
@@ -503,6 +629,25 @@ export const setupIpcHandlers = () => {
           throw new Error('Invalid person group');
         }
         return peopleIndex.mergePeople(sourcePersonId, targetPersonId);
+      })
+  );
+
+  ipcMain.handle(
+    'confirm-person-match',
+    (_event, sourcePersonId: unknown, targetPersonId: unknown) =>
+      withFaceDataLock(async () => {
+        if ((await storage.get<boolean>('faceGroupingEnabled')) === false) {
+          throw new Error('Face grouping is disabled');
+        }
+        if (
+          typeof sourcePersonId !== 'string' ||
+          sourcePersonId.length > 120 ||
+          typeof targetPersonId !== 'string' ||
+          targetPersonId.length > 120
+        ) {
+          throw new Error('Invalid person match');
+        }
+        return peopleIndex.confirmPersonMatch(sourcePersonId, targetPersonId);
       })
   );
 

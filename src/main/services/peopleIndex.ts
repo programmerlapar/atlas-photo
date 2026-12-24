@@ -14,17 +14,33 @@ import type {
   FaceScanMode,
   FaceScanFailure,
   FaceScanQueue,
+  PersonDetails,
+  PersonFace,
   PersonGroup,
+  PersonLastSeen,
+  PersonMatchSuggestion,
+  PersonPhotoMembership,
+  PersonReviewStatus,
   StoredFace,
 } from '../../shared/types/people';
 import type { Photo } from '../../shared/types/photo';
-import { assignFacesToPeople } from './peopleGrouping';
+import {
+  assignFacesToPeople,
+  cosineSimilarity,
+} from './peopleGrouping';
 
 interface PeopleIndexData {
-  version: 4;
+  version: 5;
   faces: StoredFace[];
   names: Record<string, string>;
   coverPhotoPaths: Record<string, string>;
+  metadata: Record<string, PersonMetadata>;
+}
+
+interface PersonMetadata {
+  favorite: boolean;
+  reviewStatus: PersonReviewStatus;
+  reviewedAt?: string;
 }
 
 interface LegacyPeopleIndexData {
@@ -49,6 +65,13 @@ interface PeopleIndexV3Data {
   names: Record<string, string>;
 }
 
+interface PeopleIndexV4Data {
+  version: 4;
+  faces: StoredFace[];
+  names: Record<string, string>;
+  coverPhotoPaths: Record<string, string>;
+}
+
 interface PhotoScanState {
   photoId: string;
   status: 'complete' | 'failed';
@@ -63,13 +86,68 @@ type PhotoScanJournalEvent = {
 };
 
 const MAX_SCAN_JOURNAL_BYTES = 1024 * 1024;
+const POSSIBLE_MATCH_THRESHOLD = 0.6;
 
 const emptyIndex = (): PeopleIndexData => ({
-  version: 4,
+  version: 5,
   faces: [],
   names: {},
   coverPhotoPaths: {},
+  metadata: {},
 });
+
+const defaultPersonMetadata = (): PersonMetadata => ({
+  favorite: false,
+  reviewStatus: 'unreviewed',
+});
+
+const getConfidenceLabel = (
+  confidence: number | null
+): PersonFace['confidenceLabel'] => {
+  if (confidence === null) return 'not-scored';
+  if (confidence >= 0.9) return 'high';
+  if (confidence >= 0.8) return 'medium';
+  return 'low';
+};
+
+const getConfidenceExplanation = (confidence: number | null): string => {
+  if (confidence === null) return 'This face has not been matched to another face.';
+  return `Matched from face descriptor similarity (${Math.round(confidence * 100)}%). Review before merging if this looks uncertain.`;
+};
+
+const getSuggestionExplanation = (confidence: number): string => {
+  if (confidence >= 0.9) return 'Very similar face descriptors across these people.';
+  if (confidence >= 0.8) return 'Similar face descriptors suggest these people may be the same.';
+  return 'Somewhat similar face descriptors; confirm carefully before merging.';
+};
+
+const ensureMetadata = (data: PeopleIndexData): void => {
+  const personIds = new Set(data.faces.map((face) => face.personId));
+  data.metadata = Object.fromEntries(
+    Object.entries(data.metadata ?? {})
+      .filter(
+        ([personId, metadata]) =>
+          personIds.has(personId) &&
+          Boolean(metadata) &&
+          typeof metadata === 'object'
+      )
+      .map(([personId, metadata]) => [
+        personId,
+        {
+          ...defaultPersonMetadata(),
+          ...(metadata as Partial<PersonMetadata>),
+          favorite: (metadata as Partial<PersonMetadata>).favorite === true,
+          reviewStatus:
+            (metadata as Partial<PersonMetadata>).reviewStatus === 'reviewed'
+              ? 'reviewed'
+              : 'unreviewed',
+        },
+      ])
+  );
+  for (const personId of personIds) {
+    data.metadata[personId] ??= defaultPersonMetadata();
+  }
+};
 
 const pruneCoverPhotoPaths = (data: PeopleIndexData) => {
   const photoPathsByPerson = new Map<string, Set<string>>();
@@ -119,11 +197,15 @@ export class PeopleIndex {
         new Set(faces.map((face) => face.photoPath))
       );
       const coverPhotoPath = data.coverPhotoPaths[id];
+      const metadata = data.metadata[id] ?? defaultPersonMetadata();
       return {
         id,
         name: data.names[id] ?? '',
         photoPaths,
         faceCount: faces.length,
+        favorite: metadata.favorite,
+        reviewStatus: metadata.reviewStatus,
+        ...(metadata.reviewedAt ? { reviewedAt: metadata.reviewedAt } : {}),
         ...(coverPhotoPath && photoPaths.includes(coverPhotoPath)
           ? { coverPhotoPath }
           : {}),
@@ -198,7 +280,12 @@ export class PeopleIndex {
     const existingFaces = data.faces.filter(
       (face) => face.photoPath !== photoPath
     );
-    const photoFaces = detectedFaces.map((face) => ({ ...face, photoPath }));
+    const seenAt = new Date().toISOString();
+    const photoFaces = detectedFaces.map((face) => ({
+      ...face,
+      photoPath,
+      seenAt,
+    }));
     const faces = assignFacesToPeople(existingFaces, photoFaces, () =>
       crypto.randomUUID()
     );
@@ -207,6 +294,7 @@ export class PeopleIndex {
     data.names = Object.fromEntries(
       Object.entries(data.names).filter(([id]) => personIds.has(id))
     );
+    ensureMetadata(data);
     pruneCoverPhotoPaths(data);
     await this.persist();
     await this.appendScanState(photoPath, photoId, 'complete');
@@ -231,6 +319,127 @@ export class PeopleIndex {
     else delete data.names[personId];
     await this.persist();
     return this.getGroups();
+  }
+
+  async setPersonFavorite(
+    personId: string,
+    favorite: boolean
+  ): Promise<PersonGroup[]> {
+    const data = await this.load();
+    if (!data.faces.some((face) => face.personId === personId)) {
+      throw new Error('Person group no longer exists');
+    }
+    data.metadata[personId] = {
+      ...(data.metadata[personId] ?? defaultPersonMetadata()),
+      favorite,
+    };
+    await this.persist();
+    return this.getGroups();
+  }
+
+  async setPersonReviewStatus(
+    personId: string,
+    reviewStatus: PersonReviewStatus
+  ): Promise<PersonGroup[]> {
+    const data = await this.load();
+    if (!data.faces.some((face) => face.personId === personId)) {
+      throw new Error('Person group no longer exists');
+    }
+    data.metadata[personId] = {
+      ...(data.metadata[personId] ?? defaultPersonMetadata()),
+      reviewStatus,
+      ...(reviewStatus === 'reviewed'
+        ? { reviewedAt: new Date().toISOString() }
+        : { reviewedAt: undefined }),
+    };
+    await this.persist();
+    return this.getGroups();
+  }
+
+  async getPersonDetails(
+    personId: string,
+    photoMembership?: PersonPhotoMembership[]
+  ): Promise<PersonDetails> {
+    const data = await this.load();
+    const groupFaces = data.faces.filter((face) => face.personId === personId);
+    if (!groupFaces.length) throw new Error('Person group no longer exists');
+    const groups = await this.getGroups();
+    const group = groups.find((item) => item.id === personId);
+    if (!group) throw new Error('Person group no longer exists');
+
+    const faces: PersonFace[] = groupFaces.map((face) => ({
+      photoPath: face.photoPath,
+      box: [...face.box],
+      matchConfidence: face.matchConfidence ?? null,
+      confidenceLabel: getConfidenceLabel(face.matchConfidence ?? null),
+      matchExplanation: getConfidenceExplanation(face.matchConfidence ?? null),
+      ...(face.seenAt ? { seenAt: face.seenAt } : {}),
+    }));
+    const lastSeen = Array.from(
+      new Map(
+        groupFaces
+          .filter((face): face is StoredFace & { seenAt: string } =>
+            typeof face.seenAt === 'string'
+          )
+          .map((face) => [face.photoPath, { photoPath: face.photoPath, seenAt: face.seenAt }])
+      ).values()
+    ).sort((left, right) => right.seenAt.localeCompare(left.seenAt));
+
+    const otherGroups = new Map<string, StoredFace[]>();
+    for (const face of data.faces) {
+      if (face.personId === personId) continue;
+      const facesForPerson = otherGroups.get(face.personId) ?? [];
+      facesForPerson.push(face);
+      otherGroups.set(face.personId, facesForPerson);
+    }
+    const possibleMatches: PersonMatchSuggestion[] = [];
+    for (const [otherPersonId, otherFaces] of otherGroups) {
+      let bestSimilarity = 0;
+      for (const left of groupFaces) {
+        for (const right of otherFaces) {
+          bestSimilarity = Math.max(
+            bestSimilarity,
+            cosineSimilarity(left.descriptor, right.descriptor)
+          );
+        }
+      }
+      if (bestSimilarity < POSSIBLE_MATCH_THRESHOLD) continue;
+      const otherGroup = groups.find((item) => item.id === otherPersonId);
+      if (!otherGroup) continue;
+      possibleMatches.push({
+        personId: otherPersonId,
+        name: otherGroup.name,
+        faceCount: otherGroup.faceCount,
+        confidence: bestSimilarity,
+        explanation: getSuggestionExplanation(bestSimilarity),
+      });
+    }
+    possibleMatches.sort((left, right) => right.confidence - left.confidence);
+
+    return {
+      group,
+      faces,
+      photoMembership:
+        photoMembership ??
+        group.photoPaths.map((photoPath) => ({
+          photoPath,
+          filename: photoPath.split(/[/\\]/).pop() || photoPath,
+          albumPath: photoPath.slice(
+            0,
+            Math.max(photoPath.lastIndexOf('/'), photoPath.lastIndexOf('\\'))
+          ),
+          available: false,
+        })),
+      lastSeen: lastSeen as PersonLastSeen[],
+      possibleMatches,
+    };
+  }
+
+  async confirmPersonMatch(
+    sourcePersonId: string,
+    targetPersonId: string
+  ): Promise<PersonGroup[]> {
+    return this.mergePeople(sourcePersonId, targetPersonId, true);
   }
 
   async setPersonCover(
@@ -258,7 +467,8 @@ export class PeopleIndex {
 
   async mergePeople(
     sourcePersonId: string,
-    targetPersonId: string
+    targetPersonId: string,
+    markReviewed = false
   ): Promise<PersonGroup[]> {
     if (sourcePersonId === targetPersonId) {
       throw new Error('Choose two different people to merge');
@@ -271,6 +481,7 @@ export class PeopleIndex {
 
     data.names = { ...data.names };
     data.coverPhotoPaths = { ...data.coverPhotoPaths };
+    data.metadata = { ...data.metadata };
     data.faces = data.faces.map((face) =>
       face.personId === sourcePersonId
         ? { ...face, personId: targetPersonId }
@@ -281,6 +492,28 @@ export class PeopleIndex {
       data.names[targetPersonId] = sourceName;
     }
     delete data.names[sourcePersonId];
+    const sourceMetadata = data.metadata[sourcePersonId];
+    const targetMetadata = data.metadata[targetPersonId] ?? defaultPersonMetadata();
+    data.metadata[targetPersonId] = {
+      favorite: targetMetadata.favorite || sourceMetadata?.favorite === true,
+      reviewStatus: markReviewed
+        ? 'reviewed'
+        : targetMetadata.reviewStatus === 'reviewed' &&
+            sourceMetadata?.reviewStatus === 'reviewed'
+          ? 'reviewed'
+          : 'unreviewed',
+      ...(markReviewed
+        ? { reviewedAt: new Date().toISOString() }
+        : targetMetadata.reviewedAt && sourceMetadata?.reviewedAt
+        ? {
+            reviewedAt:
+              targetMetadata.reviewedAt > sourceMetadata.reviewedAt
+                ? targetMetadata.reviewedAt
+                : sourceMetadata.reviewedAt,
+          }
+        : {}),
+    };
+    delete data.metadata[sourcePersonId];
     if (
       !data.coverPhotoPaths[targetPersonId] &&
       data.coverPhotoPaths[sourcePersonId]
@@ -301,6 +534,7 @@ export class PeopleIndex {
     data.faces = data.faces.filter((face) => face.personId !== personId);
     delete data.names[personId];
     delete data.coverPhotoPaths[personId];
+    delete data.metadata[personId];
     await this.persist();
     return this.getGroups();
   }
@@ -316,6 +550,7 @@ export class PeopleIndex {
       data.names = Object.fromEntries(
         Object.entries(data.names).filter(([id]) => personIds.has(id))
       );
+      ensureMetadata(data);
       pruneCoverPhotoPaths(data);
       await this.persist();
     }
@@ -353,7 +588,8 @@ export class PeopleIndex {
     }
     const parsed = JSON.parse(await readFile(this.indexPath, 'utf8')) as
       | PeopleIndexData
-      | PeopleIndexV3Data
+       | PeopleIndexV3Data
+       | PeopleIndexV4Data
       | PeopleIndexV2Data
       | LegacyPeopleIndexData;
     if (!Array.isArray(parsed.faces) || !parsed.names) {
@@ -361,13 +597,23 @@ export class PeopleIndex {
         'People data could not be read. Disable and re-enable face grouping to clear it.'
       );
     }
-    if (parsed.version === 1 || parsed.version === 2 || parsed.version === 3) {
+    if (
+      parsed.version === 1 ||
+      parsed.version === 2 ||
+      parsed.version === 3 ||
+      parsed.version === 4
+    ) {
       this.data = {
-        version: 4,
+        version: 5,
         faces: parsed.faces,
         names: parsed.names,
-        coverPhotoPaths: {},
+        coverPhotoPaths:
+          parsed.version === 4 && parsed.coverPhotoPaths
+            ? parsed.coverPhotoPaths
+            : {},
+        metadata: {},
       };
+      ensureMetadata(this.data);
       this.committedSnapshot = JSON.stringify(this.data);
       if (parsed.version === 2) {
         const states = new Map<string, PhotoScanState>(
@@ -379,7 +625,7 @@ export class PeopleIndex {
       await this.persist();
       return this.data;
     }
-    if (parsed.version !== 4) {
+    if (parsed.version !== 5) {
       throw new Error(
         'People data could not be read. Disable and re-enable face grouping to clear it.'
       );
@@ -387,6 +633,10 @@ export class PeopleIndex {
     const covers = parsed.coverPhotoPaths;
     this.data = {
       ...parsed,
+      metadata:
+        parsed.metadata && typeof parsed.metadata === 'object'
+          ? parsed.metadata
+          : {},
       coverPhotoPaths:
         covers && typeof covers === 'object' && !Array.isArray(covers)
           ? Object.fromEntries(
@@ -397,6 +647,7 @@ export class PeopleIndex {
             )
           : {},
     };
+    ensureMetadata(this.data);
     pruneCoverPhotoPaths(this.data);
     this.committedSnapshot = JSON.stringify(this.data);
     return this.data;

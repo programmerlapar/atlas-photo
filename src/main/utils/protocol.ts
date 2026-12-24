@@ -80,10 +80,11 @@ export const registerCustomProtocol = (allowedRoots: string[] = []) => {
 
         const filePath = Buffer.from(base64, 'base64').toString('utf-8');
         const thumbnailCachePath = join(app.getPath('userData'), 'thumbnails');
+        const faceCropCachePath = join(app.getPath('userData'), 'face-crops');
         const allowedFilePath = isAllowedProtocolPath(
           filePath,
           allowedLibraryRoots,
-          [thumbnailCachePath]
+          [thumbnailCachePath, faceCropCachePath]
         );
 
         if (allowedFilePath) {

@@ -1,6 +1,6 @@
 import type { DetectedFace, StoredFace } from '../../shared/types/people';
 
-const PERSON_SIMILARITY_THRESHOLD = 0.72;
+export const PERSON_SIMILARITY_THRESHOLD = 0.72;
 
 export const cosineSimilarity = (left: number[], right: number[]): number => {
   if (left.length === 0 || left.length !== right.length) return 0;
@@ -66,6 +66,7 @@ export const assignFacesToPeople = (
       box: [...detected.box],
       descriptor: [...detected.descriptor],
       personId,
+      ...(bestPersonId ? { matchConfidence: bestSimilarity } : {}),
     });
     const centroid = centroids.get(personId);
     if (!centroid) {

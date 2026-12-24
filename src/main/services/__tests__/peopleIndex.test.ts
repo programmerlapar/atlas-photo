@@ -48,7 +48,7 @@ describe('PeopleIndex', () => {
       JSON.parse(
         readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
       ).version
-    ).toBe(4);
+    ).toBe(5);
   });
 
   it('moves existing per-photo scan markers from v2 into the compact journal', async () => {
@@ -84,7 +84,7 @@ describe('PeopleIndex', () => {
       JSON.parse(
         readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
       ).version
-    ).toBe(4);
+    ).toBe(5);
   });
 
   it('adds empty person thumbnail metadata when migrating version 3 data', async () => {
@@ -100,7 +100,7 @@ describe('PeopleIndex', () => {
     const migrated = JSON.parse(
       readFileSync(join(storageDirectory, 'people-index-v1.json'), 'utf8')
     );
-    expect(migrated.version).toBe(4);
+    expect(migrated.version).toBe(5);
     expect(migrated.coverPhotoPaths).toEqual({});
   });
 
@@ -313,6 +313,8 @@ describe('PeopleIndex', () => {
         name: 'Alex',
         photoPaths: ['/library/one.jpg'],
         faceCount: 1,
+        favorite: false,
+        reviewStatus: 'unreviewed',
       },
     ]);
   });
@@ -417,6 +419,8 @@ describe('PeopleIndex', () => {
         name: 'Alex',
         photoPaths: ['/library/one.jpg', '/library/two.jpg'],
         faceCount: 2,
+        favorite: false,
+        reviewStatus: 'unreviewed',
         coverPhotoPath: '/library/two.jpg',
       },
     ]);
@@ -461,6 +465,8 @@ describe('PeopleIndex', () => {
         name: 'Alex',
         photoPaths: ['/library/one.jpg', '/library/two.jpg'],
         faceCount: 2,
+        favorite: false,
+        reviewStatus: 'unreviewed',
       },
     ]);
     const persisted = JSON.parse(
@@ -510,6 +516,8 @@ describe('PeopleIndex', () => {
         name: 'Sam',
         photoPaths: ['/library/one.jpg', '/library/two.jpg'],
         faceCount: 2,
+        favorite: false,
+        reviewStatus: 'unreviewed',
       },
     ]);
     const persisted = JSON.parse(
@@ -519,6 +527,91 @@ describe('PeopleIndex', () => {
       )
     );
     expect(persisted.names).toEqual({ [target.id]: 'Sam' });
+  });
+
+  it('persists favorite and review state and exposes explainable person evidence', async () => {
+    const index = new PeopleIndex();
+    const first = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.1, 0.2, 0.2],
+        descriptor: [1, 0, 0],
+      },
+    ]);
+    const second = await index.savePhotoFaces('/library/two.jpg', 'photo-2', [
+      {
+        photoPath: '/library/two.jpg',
+        box: [0.2, 0.2, 0.2, 0.2],
+        descriptor: [0.7, 0.7, 0],
+      },
+    ]);
+    if (!first || !second) throw new Error('Expected both people to exist');
+    const firstPerson = first.find((group) =>
+      group.photoPaths.includes('/library/one.jpg')
+    );
+    if (!firstPerson) throw new Error('Expected first person');
+
+    await index.setPersonFavorite(firstPerson.id, true);
+    await index.setPersonReviewStatus(firstPerson.id, 'reviewed');
+
+    const restored = new PeopleIndex();
+    const restoredGroup = (await restored.getGroups()).find(
+      (group) => group.id === firstPerson.id
+    );
+    expect(restoredGroup).toMatchObject({
+      favorite: true,
+      reviewStatus: 'reviewed',
+    });
+    const details = await restored.getPersonDetails(firstPerson.id);
+    expect(details.faces[0]).toMatchObject({
+      photoPath: '/library/one.jpg',
+      matchConfidence: null,
+      confidenceLabel: 'not-scored',
+    });
+    expect(details.lastSeen[0].photoPath).toBe('/library/one.jpg');
+    expect(details.possibleMatches).toHaveLength(1);
+    expect(details.possibleMatches[0].explanation).toMatch(
+      /similar face descriptors/i
+    );
+  });
+
+  it('confirms a possible match only through an explicit merge action', async () => {
+    const index = new PeopleIndex();
+    const first = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.1, 0.2, 0.2],
+        descriptor: [1, 0, 0],
+      },
+    ]);
+    const second = await index.savePhotoFaces('/library/two.jpg', 'photo-2', [
+      {
+        photoPath: '/library/two.jpg',
+        box: [0.2, 0.2, 0.2, 0.2],
+        descriptor: [0.7, 0.7, 0],
+      },
+    ]);
+    if (!first || !second) throw new Error('Expected both people to exist');
+    const source = first.find((group) =>
+      group.photoPaths.includes('/library/one.jpg')
+    );
+    const target = second.find((group) =>
+      group.photoPaths.includes('/library/two.jpg')
+    );
+    if (!source || !target) throw new Error('Expected separate people');
+
+    const merged = await index.confirmPersonMatch(source.id, target.id);
+
+    expect(merged).toContainEqual(
+      expect.objectContaining({
+        id: target.id,
+        reviewStatus: 'reviewed',
+        photoPaths: ['/library/one.jpg', '/library/two.jpg'],
+      })
+    );
+    expect(await new PeopleIndex().getGroups()).toContainEqual(
+      expect.objectContaining({ id: target.id, reviewStatus: 'reviewed' })
+    );
   });
 
   it('deletes persisted face data when cleared', async () => {

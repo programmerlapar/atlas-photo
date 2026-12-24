@@ -7,7 +7,7 @@ import sharp from 'sharp';
 const { getUserDataPath } = vi.hoisted(() => ({ getUserDataPath: vi.fn() }));
 vi.mock('electron', () => ({ app: { getPath: getUserDataPath } }));
 
-import { generateThumbnail } from '../thumbnailGenerator';
+import { generateFaceCrop, generateThumbnail } from '../thumbnailGenerator';
 
 let root: string;
 beforeEach(() => {
@@ -53,5 +53,28 @@ describe('generateThumbnail', () => {
     expect(thumbnailA).not.toBeNull();
     expect(thumbnailB).not.toBeNull();
     expect(thumbnailA).not.toBe(thumbnailB);
+  });
+});
+
+describe('generateFaceCrop', () => {
+  it('creates a cached crop and leaves the original photo bytes unchanged', async () => {
+    const photo = join(root, 'face-source.png');
+    await sharp({
+      create: { width: 40, height: 30, channels: 3, background: '#ff0000' },
+    })
+      .png()
+      .toFile(photo);
+    const originalBytes = await import('fs/promises').then(({ readFile }) =>
+      readFile(photo)
+    );
+
+    const crop = await generateFaceCrop(photo, [0.25, 0.2, 0.5, 0.5]);
+
+    expect(crop).not.toBeNull();
+    expect((await sharp(crop!).metadata()).format).toBe('jpeg');
+    expect(await import('fs/promises').then(({ readFile }) => readFile(photo))).toEqual(
+      originalBytes
+    );
+    expect(await generateFaceCrop(photo, [0.25, 0.2, 0.5, 0.5])).toBe(crop);
   });
 });

@@ -374,6 +374,62 @@ export const generateThumbnail = async (
   }
 };
 
+/** Creates a cached face crop without ever writing to the source photo. */
+export const generateFaceCrop = async (
+  photoPath: string,
+  box: [number, number, number, number],
+  size = 240
+): Promise<string | null> => {
+  try {
+    if (
+      box.length !== 4 ||
+      box.some((value) => !Number.isFinite(value) || value < 0 || value > 1) ||
+      box[2] <= 0 ||
+      box[3] <= 0 ||
+      box[0] + box[2] > 1 ||
+      box[1] + box[3] > 1
+    ) {
+      return null;
+    }
+    const cacheDir = join(app.getPath('userData'), 'face-crops');
+    await mkdir(cacheDir, { recursive: true });
+    const cacheKey = createHash('sha256')
+      .update(`${photoPath}:${box.join(',')}:${size}:v1`)
+      .digest('hex');
+    const cropPath = join(cacheDir, `${cacheKey}.jpg`);
+    if (existsSync(cropPath)) {
+      const cropStats = await stat(cropPath);
+      const photoStats = await stat(photoPath);
+      if (cropStats.mtimeMs >= photoStats.mtimeMs && cropStats.size > 0) {
+        return cropPath;
+      }
+    }
+
+    const image = sharp(photoPath, { failOn: 'none', limitInputPixels: false }).rotate();
+    const metadata = await image.metadata();
+    if (!metadata.width || !metadata.height) return null;
+    const left = Math.min(metadata.width - 1, Math.round(box[0] * metadata.width));
+    const top = Math.min(metadata.height - 1, Math.round(box[1] * metadata.height));
+    const width = Math.max(
+      1,
+      Math.min(metadata.width - left, Math.round(box[2] * metadata.width))
+    );
+    const height = Math.max(
+      1,
+      Math.min(metadata.height - top, Math.round(box[3] * metadata.height))
+    );
+    await image
+      .extract({ left, top, width, height })
+      .resize(size, size, { fit: 'cover', withoutEnlargement: false })
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toFile(cropPath);
+    return existsSync(cropPath) ? cropPath : null;
+  } catch (error) {
+    console.warn('[FaceCrop] Unable to create cached crop:', error);
+    return null;
+  }
+};
+
 /**
  * Generates thumbnails for multiple photos in batch
  * @param photoPaths - Array of photo paths

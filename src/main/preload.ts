@@ -5,6 +5,7 @@ import type {
   FaceScanMode,
   FaceScanFailure,
   FaceScanQueue,
+  PersonDetails,
   PersonGroup,
 } from '../shared/types/people';
 
@@ -35,6 +36,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ) as Promise<boolean>,
   getPeopleGroups: () =>
     ipcRenderer.invoke('get-people-groups') as Promise<PersonGroup[]>,
+  getPersonDetails: (personId: string) =>
+    ipcRenderer.invoke('get-person-details', personId) as Promise<PersonDetails>,
+  getPersonFaceCrop: (
+    personId: string,
+    photoPath: string,
+    box: [number, number, number, number]
+  ) =>
+    ipcRenderer.invoke(
+      'get-person-face-crop',
+      personId,
+      photoPath,
+      box
+    ) as Promise<string | null>,
   getFaceScanQueue: (mode: FaceScanMode = 'new') =>
     ipcRenderer.invoke('get-face-scan-queue', mode) as Promise<FaceScanQueue>,
   saveDetectedFaces: (
@@ -63,6 +77,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('rename-person', personId, name) as Promise<
       PersonGroup[]
     >,
+  setPersonFavorite: (personId: string, favorite: boolean) =>
+    ipcRenderer.invoke(
+      'set-person-favorite',
+      personId,
+      favorite
+    ) as Promise<PersonGroup[]>,
+  setPersonReviewStatus: (
+    personId: string,
+    reviewStatus: 'reviewed' | 'unreviewed'
+  ) =>
+    ipcRenderer.invoke(
+      'set-person-review-status',
+      personId,
+      reviewStatus
+    ) as Promise<PersonGroup[]>,
   mergePeople: (sourcePersonId: string, targetPersonId: string) =>
     ipcRenderer.invoke(
       'merge-people',
@@ -73,6 +102,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('set-person-cover', personId, photoPath) as Promise<
       PersonGroup[]
     >,
+  confirmPersonMatch: (sourcePersonId: string, targetPersonId: string) =>
+    ipcRenderer.invoke(
+      'confirm-person-match',
+      sourcePersonId,
+      targetPersonId
+    ) as Promise<PersonGroup[]>,
   forgetPerson: (personId: string) =>
     ipcRenderer.invoke('forget-person', personId) as Promise<PersonGroup[]>,
   getPhotoThumbnailData: (photoPath: string) =>

@@ -12,12 +12,15 @@ import {
   Camera,
   CheckCircle2,
   ChevronRight,
+  Clock3,
+  Heart,
   Grid2X2,
   Info,
   Layers3,
   List,
   Pencil,
   Search,
+  ShieldCheck,
   Trash2,
   UsersRound,
   X,
@@ -25,13 +28,22 @@ import {
 import { useMotionNavigate } from '../hooks/useMotionNavigate';
 import { usePhotoStore } from '../stores/photoStore';
 import { encodeFilePath, encodePhotoId } from '../utils/photoId';
-import type { PersonGroup } from '../../shared/types/people';
+import type {
+  PersonDetails,
+  PersonGroup,
+  PersonPhotoMembership,
+} from '../../shared/types/people';
 import type { Photo } from '../../shared/types/photo';
 import { Button, Card } from '../components/ui';
 import { PhotoGrid } from '../components/gallery';
 import PhotoCard from '../components/gallery/PhotoCard';
 
-type AlbumGroup = { path: string; name: string; photos: Photo[] };
+type AlbumGroup = {
+  path: string;
+  name: string;
+  photos: Photo[];
+  missingCount: number;
+};
 
 const getAlbumPath = (photoPath: string) =>
   photoPath.slice(
@@ -65,6 +77,9 @@ const PersonPhotosView = () => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [group, setGroup] = useState<PersonGroup | null>(null);
   const [groups, setGroups] = useState<PersonGroup[]>([]);
+  const [details, setDetails] = useState<PersonDetails | null>(null);
+  const [faceCrops, setFaceCrops] = useState<Record<string, string>>({});
+  const [faceCropError, setFaceCropError] = useState<string | null>(null);
   const [photos, setPersonPhotos] = useState<Photo[]>([]);
   const [albumRoots, setAlbumRoots] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -83,7 +98,7 @@ const PersonPhotosView = () => {
   const [nameDraft, setNameDraft] = useState('');
   const [mergeTarget, setMergeTarget] = useState<PersonGroup | null>(null);
   const [mergePromptType, setMergePromptType] = useState<
-    'duplicate' | 'manual'
+    'duplicate' | 'manual' | 'suggestion'
   >('duplicate');
   const [mergePickerOpen, setMergePickerOpen] = useState(false);
   const [removePrompt, setRemovePrompt] = useState(false);
@@ -96,6 +111,8 @@ const PersonPhotosView = () => {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [favoriteSaving, setFavoriteSaving] = useState(false);
+  const [reviewSaving, setReviewSaving] = useState(false);
 
   const load = async () => {
     const currentRequest = ++requestId.current;
@@ -111,13 +128,27 @@ const PersonPhotosView = () => {
         ]);
       const selected =
         storedGroups.find((item) => item.id === personId) ?? null;
-      const paths = new Set(selected?.photoPaths ?? []);
+      const loadedDetails =
+        selected && typeof window.electronAPI.getPersonDetails === 'function'
+          ? await window.electronAPI.getPersonDetails(selected.id)
+          : null;
+      const membership =
+        loadedDetails?.photoMembership ??
+        selected?.photoPaths.map((photoPath) => ({
+          photoPath,
+          filename: photoPath.split(/[/\\]/).pop() || photoPath,
+          albumPath: getAlbumPath(photoPath),
+          available: false,
+        })) ??
+        [];
+      const paths = new Set(membership.map((item) => item.photoPath));
       const matchingPhotos = libraryPhotos.filter((photo) =>
         paths.has(photo.path)
       );
       if (currentRequest !== requestId.current) return;
       setGroups(storedGroups);
-      setGroup(selected);
+      setDetails(loadedDetails);
+      setGroup(loadedDetails?.group ?? selected);
       setPersonPhotos(matchingPhotos);
       setAlbumRoots(savedDirectories);
       setScanStatus(
@@ -132,6 +163,8 @@ const PersonPhotosView = () => {
       setNameDraft(selected?.name ?? '');
       setPhotos(libraryPhotos);
       setCurrentDirectory(null);
+      setFaceCrops({});
+      setFaceCropError(null);
     } catch {
       if (currentRequest === requestId.current) setError(true);
     } finally {
@@ -149,20 +182,69 @@ const PersonPhotosView = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [personId]);
 
+  const membership = useMemo<PersonPhotoMembership[]>(
+    () =>
+      details?.photoMembership ??
+      group?.photoPaths.map((photoPath) => ({
+        photoPath,
+        filename: photoPath.split(/[/\\]/).pop() || photoPath,
+        albumPath: getAlbumPath(photoPath),
+        available: photos.some((photo) => photo.path === photoPath),
+      })) ??
+      [],
+    [details, group, photos]
+  );
+
+  useEffect(() => {
+    if (!details || typeof window.electronAPI.getPersonFaceCrop !== 'function')
+      return;
+    let cancelled = false;
+    void Promise.all(
+      details.faces.map(async (face) => {
+        const cropPath = await window.electronAPI.getPersonFaceCrop(
+          details.group.id,
+          face.photoPath,
+          face.box
+        );
+        return [
+          `${face.photoPath}:${face.box.join(',')}`,
+          cropPath,
+        ] as const;
+      })
+    )
+      .then((crops) => {
+        if (cancelled) return;
+        const availableCrops: Array<[string, string]> = [];
+        for (const [key, cropPath] of crops) {
+          if (cropPath) availableCrops.push([key, cropPath]);
+        }
+        setFaceCrops(Object.fromEntries(availableCrops));
+      })
+      .catch(() => {
+        if (!cancelled) setFaceCropError('Some face crops could not be prepared.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [details]);
+
   const title = group?.name.trim() || 'Unnamed person';
   const albums = useMemo<AlbumGroup[]>(() => {
-    const byPath = new Map<string, Photo[]>();
-    for (const photo of photos) {
-      const path = getSavedAlbumPath(photo.path, albumRoots);
-      if (!byPath.has(path)) byPath.set(path, []);
-      byPath.get(path)!.push(photo);
+    const byPath = new Map<string, { photos: Photo[]; missingCount: number }>();
+    for (const item of membership) {
+      const path = item.albumPath || getSavedAlbumPath(item.photoPath, albumRoots);
+      const album = byPath.get(path) ?? { photos: [], missingCount: 0 };
+      const photo = photos.find((candidate) => candidate.path === item.photoPath);
+      if (photo) album.photos.push(photo);
+      else album.missingCount++;
+      byPath.set(path, album);
     }
     return Array.from(byPath, ([path, items]) => ({
       path,
       name: getAlbumName(path),
-      photos: items,
+      ...items,
     })).sort((left, right) => left.name.localeCompare(right.name));
-  }, [albumRoots, photos]);
+  }, [albumRoots, membership, photos]);
 
   const newestPhotoDate = useMemo(() => {
     const dates = photos
@@ -256,12 +338,17 @@ const PersonPhotosView = () => {
     setBusy(true);
     setActionError(null);
     try {
-      const updated = await window.electronAPI.mergePeople(group.id, target.id);
+      const updated =
+        mergePromptType === 'suggestion'
+          ? await window.electronAPI.confirmPersonMatch(group.id, target.id)
+          : await window.electronAPI.mergePeople(group.id, target.id);
       setGroups(updated);
       setMergeTarget(null);
       setMergePickerOpen(false);
       setNotice(
-        `Merged into ${target.name}. The original photo files are unchanged.`
+        mergePromptType === 'suggestion'
+          ? `Match confirmed and merged into ${target.name}. The original photo files are unchanged.`
+          : `Merged into ${target.name}. The original photo files are unchanged.`
       );
       navigate(`/people/${encodeURIComponent(target.id)}`, { replace: true });
     } catch {
@@ -308,6 +395,55 @@ const PersonPhotosView = () => {
       );
     } finally {
       setCoverSaving(false);
+    }
+  };
+
+  const toggleFavorite = async () => {
+    if (!group || favoriteSaving) return;
+    setFavoriteSaving(true);
+    setActionError(null);
+    try {
+      const updated = await window.electronAPI.setPersonFavorite(
+        group.id,
+        !group.favorite
+      );
+      const nextGroup = updated.find((item) => item.id === group.id);
+      if (nextGroup) setGroup(nextGroup);
+      setGroups(updated);
+      setNotice(nextGroup?.favorite ? 'Added to favorites.' : 'Removed from favorites.');
+    } catch {
+      setActionError(
+        'Favorite status could not be saved. Your current status is unchanged; try again.'
+      );
+    } finally {
+      setFavoriteSaving(false);
+    }
+  };
+
+  const toggleReviewStatus = async () => {
+    if (!group || reviewSaving) return;
+    setReviewSaving(true);
+    setActionError(null);
+    const nextStatus =
+      group.reviewStatus === 'reviewed' ? 'unreviewed' : 'reviewed';
+    try {
+      const updated = await window.electronAPI.setPersonReviewStatus(
+        group.id,
+        nextStatus
+      );
+      const nextGroup = updated.find((item) => item.id === group.id);
+      if (nextGroup) setGroup(nextGroup);
+      setGroups(updated);
+      setDetails((current) =>
+        current && nextGroup ? { ...current, group: nextGroup } : current
+      );
+      setNotice(nextStatus === 'reviewed' ? 'Person marked as reviewed.' : 'Person returned to review.');
+    } catch {
+      setActionError(
+        'Review status could not be saved. Your current status is unchanged; try again.'
+      );
+    } finally {
+      setReviewSaving(false);
     }
   };
 
@@ -506,8 +642,8 @@ const PersonPhotosView = () => {
                   <>
                     <h1 id="person-title">{title}</h1>
                     <p>
-                      <Camera aria-hidden="true" /> {photos.length}{' '}
-                      {photos.length === 1 ? 'photo' : 'photos'}{' '}
+                      <Camera aria-hidden="true" /> {membership.length}{' '}
+                      {membership.length === 1 ? 'photo' : 'photos'}{' '}
                       <span aria-hidden="true">·</span>{' '}
                       <Layers3 aria-hidden="true" /> Across {albums.length}{' '}
                       {albums.length === 1 ? 'album' : 'albums'}
@@ -516,16 +652,65 @@ const PersonPhotosView = () => {
                       <p>
                         <CalendarDays aria-hidden="true" /> Newest photo{' '}
                         {newestPhotoDate.toLocaleDateString()}
-                      </p>
-                    )}
+                        </p>
+                      )}
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] px-2.5 py-1 text-[var(--text-secondary)]">
+                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                        {group.reviewStatus === 'reviewed'
+                          ? 'Reviewed'
+                          : 'Needs review'}
+                      </span>
+                      {group.favorite && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] px-2.5 py-1 text-[var(--color-primary)]">
+                          <Heart className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                          Favorite
+                        </span>
+                      )}
+                      {membership.length !== photos.length && (
+                        <span className="inline-flex items-center rounded-full border border-[var(--border-default)] px-2.5 py-1 text-[var(--text-secondary)]">
+                          {membership.length - photos.length} unavailable from saved libraries
+                        </span>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
               <div className="person-profile-actions">
                 <Button
                   size="sm"
+                  variant={group.favorite ? 'primary' : 'secondary'}
+                  disabled={favoriteSaving}
+                  aria-pressed={group.favorite}
+                  onClick={() => void toggleFavorite()}
+                >
+                  <Heart
+                    aria-hidden="true"
+                    className={group.favorite ? 'fill-current' : undefined}
+                  />{' '}
+                  {favoriteSaving
+                    ? 'Saving…'
+                    : group.favorite
+                      ? 'Favorited'
+                      : 'Favorite'}
+                </Button>
+                <Button
+                  size="sm"
                   variant="secondary"
-                  disabled={photos.length === 0}
+                  disabled={reviewSaving}
+                  onClick={() => void toggleReviewStatus()}
+                >
+                  <ShieldCheck aria-hidden="true" />{' '}
+                  {reviewSaving
+                    ? 'Saving…'
+                    : group.reviewStatus === 'reviewed'
+                      ? 'Mark unreviewed'
+                      : 'Mark reviewed'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={membership.length === 0}
                   onClick={() => {
                     setSelectedCoverPath(
                       group.coverPhotoPath ?? cover?.path ?? null
@@ -780,8 +965,13 @@ const PersonPhotosView = () => {
                           <span className="person-album-copy">
                             <strong>{album.name}</strong>
                             <small>
-                              {album.photos.length}{' '}
-                              {album.photos.length === 1 ? 'photo' : 'photos'}
+                              {album.photos.length + album.missingCount}{' '}
+                              {album.photos.length + album.missingCount === 1
+                                ? 'photo'
+                                : 'photos'}
+                              {album.missingCount > 0
+                                ? ` · ${album.missingCount} unavailable`
+                                : ''}
                             </small>
                           </span>
                           <ChevronRight aria-hidden="true" />
@@ -802,7 +992,7 @@ const PersonPhotosView = () => {
                     <div className="person-stats">
                       <div>
                         <Camera aria-hidden="true" />
-                        <strong>{photos.length}</strong>
+                        <strong>{membership.length}</strong>
                         <span>Photos</span>
                       </div>
                       <div>
@@ -839,7 +1029,7 @@ const PersonPhotosView = () => {
                   </div>
                   <div>
                     <dt>Photos</dt>
-                    <dd>{photos.length}</dd>
+                    <dd>{membership.length}</dd>
                   </div>
                   <div>
                     <dt>Albums</dt>
@@ -852,7 +1042,144 @@ const PersonPhotosView = () => {
                         'No date in photo metadata'}
                     </dd>
                   </div>
+                  <div>
+                    <dt>Review status</dt>
+                    <dd>
+                      {group.reviewStatus === 'reviewed'
+                        ? `Reviewed${group.reviewedAt ? ` on ${new Date(group.reviewedAt).toLocaleDateString()}` : ''}`
+                        : 'Needs review'}
+                    </dd>
+                  </div>
                 </dl>
+                {membership.some((item) => !item.available) && (
+                  <p className="mt-4">
+                    {membership.filter((item) => !item.available).length} stored{' '}
+                    {membership.filter((item) => !item.available).length === 1
+                      ? 'photo is'
+                      : 'photos are'}{' '}
+                    not currently available in your saved libraries. Membership is
+                    kept until the source file is removed from the index.
+                  </p>
+                )}
+                {details && details.faces.length > 0 && (
+                  <section className="mt-6" aria-labelledby="face-evidence-title">
+                    <h3 id="face-evidence-title" className="text-base font-semibold">
+                      Face evidence
+                    </h3>
+                    <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                      Crops and similarity signals are generated from cached copies;
+                      original photo files are never changed.
+                    </p>
+                    {faceCropError && (
+                      <p role="alert" className="mt-2 text-sm text-[var(--color-warning)]">
+                        {faceCropError}
+                      </p>
+                    )}
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {details.faces.map((face) => {
+                        const key = `${face.photoPath}:${face.box.join(',')}`;
+                        const crop = faceCrops[key];
+                        return (
+                          <article
+                            key={key}
+                            className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)]"
+                          >
+                            <div className="aspect-square bg-[var(--bg-secondary)]">
+                              {crop ? (
+                                <img
+                                  src={`atlas-photo://${encodeFilePath(crop)}`}
+                                  alt={`Face crop from ${face.photoPath.split(/[/\\]/).pop() || face.photoPath}`}
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-full items-center justify-center text-xs text-[var(--text-tertiary)]">
+                                  Loading crop…
+                                </div>
+                              )}
+                            </div>
+                            <div className="p-2 text-xs">
+                              <p className="font-medium text-[var(--text-primary)]">
+                                {face.matchConfidence === null
+                                  ? 'Detected face'
+                                  : `${Math.round(face.matchConfidence * 100)}% confidence`}
+                              </p>
+                              <p className="mt-1 text-[var(--text-secondary)]">
+                                {face.matchExplanation}
+                              </p>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+                {details && (
+                  <section className="mt-6" aria-labelledby="possible-matches-title">
+                    <h3 id="possible-matches-title" className="text-base font-semibold">
+                      Possible matches
+                    </h3>
+                    {details.possibleMatches.length ? (
+                      <div className="mt-3 space-y-2">
+                        {details.possibleMatches.map((suggestion) => {
+                          const target = groups.find(
+                            (item) => item.id === suggestion.personId
+                          );
+                          if (!target) return null;
+                          return (
+                            <div
+                              key={suggestion.personId}
+                              className="rounded-xl border border-[var(--border-default)] p-3"
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div>
+                                  <p className="font-medium">
+                                    {suggestion.name.trim() || 'Unnamed person'}
+                                  </p>
+                                  <p className="mt-1 text-sm text-[var(--text-secondary)]">
+                                    {Math.round(suggestion.confidence * 100)}% ·{' '}
+                                    {suggestion.explanation}
+                                  </p>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    setMergePromptType('suggestion');
+                                    setMergeTarget(target);
+                                    setActionError(null);
+                                  }}
+                                >
+                                  Review match
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-sm text-[var(--text-secondary)]">
+                        No possible matches are suggested from the available face evidence.
+                      </p>
+                    )}
+                  </section>
+                )}
+                {details && details.lastSeen.length > 0 && (
+                  <section className="mt-6" aria-labelledby="last-seen-title">
+                    <h3 id="last-seen-title" className="text-base font-semibold">
+                      Last seen history
+                    </h3>
+                    <ul className="mt-2 space-y-2 text-sm">
+                      {details.lastSeen.slice(0, 8).map((entry) => (
+                        <li key={`${entry.photoPath}:${entry.seenAt}`} className="flex items-center gap-2 text-[var(--text-secondary)]">
+                          <Clock3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{entry.photoPath.split(/[/\\]/).pop() || entry.photoPath}</span>
+                          <time className="ml-auto shrink-0" dateTime={entry.seenAt}>
+                            {new Date(entry.seenAt).toLocaleDateString()}
+                          </time>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
                 <p>
                   People groups and face data are stored on this device.
                   Removing this person does not delete the original photos.
@@ -938,24 +1265,34 @@ const PersonPhotosView = () => {
                 <h2 id="person-dialog-title">
                   {mergePromptType === 'duplicate'
                     ? 'This person already exists'
-                    : 'Merge these people?'}
+                    : mergePromptType === 'suggestion'
+                      ? 'Review possible match'
+                      : 'Merge these people?'}
                 </h2>
                 <p>
-                  {mergePromptType === 'duplicate' ? (
+                  {mergePromptType === 'suggestion' ? (
+                    <>
+                      The face evidence suggests this may be the same person as{' '}
+                      <strong>{dialogTarget.name || 'Unnamed person'}</strong>.
+                      Confirming will merge this group’s {membership.length}{' '}
+                      {membership.length === 1 ? 'photo' : 'photos'} with the other
+                      group and mark the result reviewed.
+                    </>
+                  ) : mergePromptType === 'duplicate' ? (
                     <>
                       <strong>{dialogTarget.name}</strong> already has this name
                       and {dialogTarget.photoPaths.length}{' '}
                       {dialogTarget.photoPaths.length === 1
                         ? 'photo'
                         : 'photos'}
-                      . Merge this group’s {photos.length}{' '}
-                      {photos.length === 1 ? 'photo' : 'photos'} into that
+                      . Merge this group’s {membership.length}{' '}
+                      {membership.length === 1 ? 'photo' : 'photos'} into that
                       person?
                     </>
                   ) : (
                     <>
-                      Merge this group’s {photos.length}{' '}
-                      {photos.length === 1 ? 'photo' : 'photos'} into{' '}
+                      Merge this group’s {membership.length}{' '}
+                      {membership.length === 1 ? 'photo' : 'photos'} into{' '}
                       <strong>{dialogTarget.name || 'Unnamed person'}</strong>,
                       which has {dialogTarget.photoPaths.length}{' '}
                       {dialogTarget.photoPaths.length === 1
@@ -987,7 +1324,11 @@ const PersonPhotosView = () => {
                     disabled={busy}
                     onClick={() => void mergePeople(dialogTarget)}
                   >
-                    {busy ? 'Merging…' : 'Merge people'}
+                    {busy
+                      ? 'Merging…'
+                      : mergePromptType === 'suggestion'
+                        ? 'Confirm and merge'
+                        : 'Merge people'}
                   </Button>
                 </div>
               </>
