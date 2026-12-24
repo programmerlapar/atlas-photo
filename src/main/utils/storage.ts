@@ -9,13 +9,21 @@ import { existsSync } from 'fs';
  */
 export class Storage {
   private storageDir: string;
+  private storageReady: Promise<void>;
 
   constructor() {
     this.storageDir = join(app.getPath('userData'), 'storage');
 
     // Ensure storage directory exists
     if (!existsSync(this.storageDir)) {
-      mkdir(this.storageDir, { recursive: true }).catch(console.error);
+      this.storageReady = mkdir(this.storageDir, { recursive: true }).then(
+        () => undefined,
+        (error) => {
+          console.error(error);
+        }
+      );
+    } else {
+      this.storageReady = Promise.resolve();
     }
   }
 
@@ -43,6 +51,7 @@ export class Storage {
    */
   async set<T>(key: string, value: T): Promise<void> {
     try {
+      await this.storageReady;
       const filePath = join(this.storageDir, `${key}.json`);
       await writeFile(filePath, JSON.stringify(value, null, 2), 'utf-8');
     } catch (error) {
