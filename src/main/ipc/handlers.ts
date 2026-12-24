@@ -18,6 +18,7 @@ import type { DetectedFace, FaceScanMode } from '../../shared/types/people';
 // Store photo data in memory for current session
 let currentPhotos: Photo[] = [];
 let currentDirectory: string | null = null;
+let scanRequestId = 0;
 const fileWatcher = new FileWatcher();
 const storage = new Storage();
 const photoIndex = new PhotoIndex();
@@ -196,8 +197,14 @@ export const setupIpcHandlers = () => {
 
   // Directory scanning handler
   ipcMain.handle('scan-directory', async (_event, path: string) => {
+    const requestId = ++scanRequestId;
+    currentDirectory = path;
+    currentPhotos = [];
+    fileWatcher.stopWatching();
+    const isCurrentRequest = () =>
+      requestId === scanRequestId && currentDirectory === path;
+
     try {
-      currentDirectory = path;
       addAllowedLibraryRoot(path);
 
       // Save directory to storage for persistence
@@ -215,63 +222,85 @@ export const setupIpcHandlers = () => {
       const cachedPhotos = await photoIndex.get(path);
 
       // The watcher keeps an instant index restore current while the app runs.
-      fileWatcher.startWatching(
-        path,
-        async (photo) => {
-          // Extract metadata and generate thumbnail for new photo
-          const metadata = await extractPhotoMetadata(photo.path);
-          if (metadata) {
-            photo.metadata = metadata;
+      if (isCurrentRequest()) {
+        fileWatcher.startWatching(
+          path,
+          async (photo) => {
+            if (!isCurrentRequest()) return;
+
+            // Extract metadata and generate thumbnail for new photo
+            const metadata = await extractPhotoMetadata(photo.path);
+            if (metadata) {
+              photo.metadata = metadata;
+            }
+
+            if (!isCurrentRequest()) return;
+
+            const thumbnailPath = await imageCache.getThumbnail(photo.path);
+            if (thumbnailPath) {
+              photo.thumbnailPath = thumbnailPath;
+            }
+
+            if (!isCurrentRequest()) return;
+
+            // File watcher notifications represent both new and changed photos.
+            const existingPhotoIndex = currentPhotos.findIndex(
+              (item) => item.path === photo.path
+            );
+            if (existingPhotoIndex >= 0) {
+              currentPhotos[existingPhotoIndex] = photo;
+            } else {
+              currentPhotos.push(photo);
+            }
+            await photoIndex.upsert(path, photo);
+
+            if (!isCurrentRequest()) return;
+
+            // Notify renderer
+            const windows = BrowserWindow.getAllWindows();
+            windows.forEach((window) => {
+              window.webContents.send('photo-added', photo);
+            });
+          },
+          async (photoPath) => {
+            if (!isCurrentRequest()) return;
+
+            // Remove from current photos
+            currentPhotos = currentPhotos.filter((p) => p.path !== photoPath);
+            await photoIndex.remove(path, photoPath);
+
+            if (!isCurrentRequest()) return;
+
+            await removeFaceDataForPhoto(photoPath);
+
+            if (!isCurrentRequest()) return;
+
+            // Notify renderer
+            const windows = BrowserWindow.getAllWindows();
+            windows.forEach((window) => {
+              window.webContents.send('photo-removed', photoPath);
+            });
           }
-
-          const thumbnailPath = await imageCache.getThumbnail(photo.path);
-          if (thumbnailPath) {
-            photo.thumbnailPath = thumbnailPath;
-          }
-
-          // File watcher notifications represent both new and changed photos.
-          const existingPhotoIndex = currentPhotos.findIndex(
-            (item) => item.path === photo.path
-          );
-          if (existingPhotoIndex >= 0) {
-            currentPhotos[existingPhotoIndex] = photo;
-          } else {
-            currentPhotos.push(photo);
-          }
-          await photoIndex.upsert(path, photo);
-
-          // Notify renderer
-          const windows = BrowserWindow.getAllWindows();
-          windows.forEach((window) => {
-            window.webContents.send('photo-added', photo);
-          });
-        },
-        async (photoPath) => {
-          // Remove from current photos
-          currentPhotos = currentPhotos.filter((p) => p.path !== photoPath);
-          await photoIndex.remove(path, photoPath);
-          await removeFaceDataForPhoto(photoPath);
-
-          // Notify renderer
-          const windows = BrowserWindow.getAllWindows();
-          windows.forEach((window) => {
-            window.webContents.send('photo-removed', photoPath);
-          });
-        }
-      );
+        );
+      }
 
       if (cachedPhotos) {
+        if (!isCurrentRequest()) return { photos: cachedPhotos, error: null };
         currentPhotos = cachedPhotos;
         startBackgroundThumbnailPrefetch(path, cachedPhotos);
         return { photos: cachedPhotos, error: null };
       }
 
       // Process existing photos
-      const photos = await processPhotos(path, sendProgress);
+      const photos = await processPhotos(path, (progress) => {
+        if (isCurrentRequest()) sendProgress(progress);
+      });
+
+      if (!isCurrentRequest()) return { photos, error: null };
 
       currentPhotos = photos;
       await photoIndex.save(path, photos);
-      startBackgroundThumbnailPrefetch(path, photos);
+      if (isCurrentRequest()) startBackgroundThumbnailPrefetch(path, photos);
 
       return { photos, error: null };
     } catch (error) {
