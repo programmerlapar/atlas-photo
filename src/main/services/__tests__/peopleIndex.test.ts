@@ -423,6 +423,104 @@ describe('PeopleIndex', () => {
     expect(await new PeopleIndex().getGroups()).toEqual(merged);
   });
 
+  it('preserves a named source when merging into an unnamed target', async () => {
+    const index = new PeopleIndex();
+    const first = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 0 ? 1 : 0
+        ),
+      },
+    ]);
+    const second = await index.savePhotoFaces('/library/two.jpg', 'photo-2', [
+      {
+        photoPath: '/library/two.jpg',
+        box: [0.2, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 1 ? 1 : 0
+        ),
+      },
+    ]);
+    if (!first || !second) throw new Error('Expected both groups to exist');
+    const source = first.find((group) =>
+      group.photoPaths.includes('/library/one.jpg')
+    );
+    const target = second.find((group) =>
+      group.photoPaths.includes('/library/two.jpg')
+    );
+    if (!source || !target) throw new Error('Expected separate groups');
+    await index.renamePerson(source.id, 'Alex');
+
+    const merged = await index.mergePeople(source.id, target.id);
+
+    expect(merged).toEqual([
+      {
+        id: target.id,
+        name: 'Alex',
+        photoPaths: ['/library/one.jpg', '/library/two.jpg'],
+        faceCount: 2,
+      },
+    ]);
+    const persisted = JSON.parse(
+      readFileSync(
+        join(userDataPath, 'storage', 'people-index-v1.json'),
+        'utf8'
+      )
+    );
+    expect(persisted.names).toEqual({ [target.id]: 'Alex' });
+  });
+
+  it('keeps the named target when merging an unnamed source into it', async () => {
+    const index = new PeopleIndex();
+    const first = await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
+      {
+        photoPath: '/library/one.jpg',
+        box: [0.1, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 0 ? 1 : 0
+        ),
+      },
+    ]);
+    const second = await index.savePhotoFaces('/library/two.jpg', 'photo-2', [
+      {
+        photoPath: '/library/two.jpg',
+        box: [0.2, 0.2, 0.3, 0.4],
+        descriptor: Array.from({ length: 64 }, (_, item) =>
+          item === 1 ? 1 : 0
+        ),
+      },
+    ]);
+    if (!first || !second) throw new Error('Expected both groups to exist');
+    const source = first.find((group) =>
+      group.photoPaths.includes('/library/one.jpg')
+    );
+    const target = second.find((group) =>
+      group.photoPaths.includes('/library/two.jpg')
+    );
+    if (!source || !target) throw new Error('Expected separate groups');
+    await index.renamePerson(target.id, 'Sam');
+
+    const merged = await index.mergePeople(source.id, target.id);
+
+    expect(merged).toEqual([
+      {
+        id: target.id,
+        name: 'Sam',
+        photoPaths: ['/library/one.jpg', '/library/two.jpg'],
+        faceCount: 2,
+      },
+    ]);
+    const persisted = JSON.parse(
+      readFileSync(
+        join(userDataPath, 'storage', 'people-index-v1.json'),
+        'utf8'
+      )
+    );
+    expect(persisted.names).toEqual({ [target.id]: 'Sam' });
+  });
+
   it('deletes persisted face data when cleared', async () => {
     const index = new PeopleIndex();
     await index.savePhotoFaces('/library/one.jpg', 'photo-1', [
